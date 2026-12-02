@@ -23,6 +23,10 @@ jobs:
     steps:
       - id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Read scanner version from the pinned HOL Action
+        id: scanner_version
+        timeout-minutes: 1
+        run: python -B -m tools.validation.hol_action >> "$GITHUB_OUTPUT"
       - name: HOL Plugin Scanner
         id: scanner
         uses: hashgraph-online/ai-plugin-scanner-action@6ed3f34b07bbd674da934c532cc7473ab6365d29 # v1.2.821
@@ -46,13 +50,14 @@ jobs:
         env:
           SOURCE_SHA: ${{ github.sha }}
           SOURCE_REPOSITORY: ${{ github.repository }}
+          EXPECTED_SCANNER_VERSION: ${{ steps.scanner_version.outputs.version }}
           SCANNER_OUTCOME: ${{ steps.scanner.outcome }}
         run: |
           set -euo pipefail
           python -B tools/validation/hol_evidence.py \
             --expected-source-sha "$SOURCE_SHA" \
             --expected-repository "$SOURCE_REPOSITORY" \
-            --expected-scanner-version "3.61.0" \
+            --expected-scanner-version "$EXPECTED_SCANNER_VERSION" \
             --scanner-outcome "$SCANNER_OUTCOME" >> "$GITHUB_OUTPUT"
       - name: Retain original HOL reports and repository evidence
         if: ${{ always() && steps.evidence.outputs.companion_path != '' }}

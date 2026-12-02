@@ -1,6 +1,10 @@
 """Protect the scan gate and the absence of default external submission."""
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from urllib.error import URLError
+
+from tools.validation import hol_action, hol_fast_forward
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,11 +57,60 @@ class HolWorkflowContractTests(unittest.TestCase):
     def test_identity_arguments_are_bound_to_workflow_not_payload_rewrites(self):
         self.assertIn("SOURCE_SHA: ${{ github.sha }}", self.workflow)
         self.assertIn("SOURCE_REPOSITORY: ${{ github.repository }}", self.workflow)
+        self.assertIn("EXPECTED_SCANNER_VERSION: ${{ steps.scanner_version.outputs.version }}", self.workflow)
         self.assertIn('--expected-source-sha "$SOURCE_SHA"', self.workflow)
         self.assertIn('--expected-repository "$SOURCE_REPOSITORY"', self.workflow)
-        self.assertIn('--expected-scanner-version "3.61.0"', self.workflow)
+        self.assertIn('--expected-scanner-version "$EXPECTED_SCANNER_VERSION"', self.workflow)
+        self.assertIn('python -B -m tools.validation.hol_action >> "$GITHUB_OUTPUT"', self.workflow)
+        self.assertLess(self.workflow.index("id: scanner_version"), self.workflow.index("id: scanner\n"))
         self.assertNotIn("gh ", self.workflow)
         self.assertNotIn("workflow run", self.workflow)
+
+
+class HolActionMetadataTests(unittest.TestCase):
+    def setUp(self):
+        sha = "a" * 40
+        self.workflow = f"        uses: {hol_action.UPSTREAM_ACTION}@{sha} # v1.2.821\n".encode()
+        self.url = f"https://raw.githubusercontent.com/{hol_action.UPSTREAM_ACTION}/{sha}/scanner-version.txt"
+
+    @patch.object(hol_action, "urlopen")
+    def test_patch_pin_alone_can_select_a_different_scanner(self, fetch):
+        next_sha = "b" * 40
+        next_workflow = self.workflow.replace(b"a" * 40, next_sha.encode()).replace(b"1.2.821", b"1.2.822")
+        next_url = self.url.replace("a" * 40, next_sha)
+        self.assertEqual(hol_fast_forward.changed_pin(self.workflow, next_workflow), ("1.2.822", next_sha))
+
+        response = fetch.return_value.__enter__.return_value
+        response.status = 200
+        response.geturl.side_effect = [self.url, next_url]
+        response.read.side_effect = [b"3.61.0\n", b"4.0.0\n"]
+        self.assertEqual(hol_action.scanner_version(self.workflow), "3.61.0")
+        self.assertEqual(hol_action.scanner_version(next_workflow), "4.0.0")
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [self.url, next_url])
+
+    @patch.object(hol_action, "urlopen")
+    def test_requires_a_single_immutable_action_pin(self, fetch):
+        for workflow in (b"", self.workflow * 2, self.workflow.replace(b"a" * 40, b"v1.2.821")):
+            with self.subTest(workflow=workflow), self.assertRaisesRegex(hol_action.MetadataError, "one full Action pin"):
+                hol_action.scanner_version(workflow)
+        fetch.assert_not_called()
+
+    @patch.object(hol_action, "urlopen")
+    def test_rejects_malformed_or_wrong_source_metadata(self, fetch):
+        response = fetch.return_value.__enter__.return_value
+        response.status = 200
+        response.geturl.return_value = self.url
+        for raw in (b"", b"3.61.0\nversion=4.0.0\n", b"\xff", b"1" * 64 + b".2.3"):
+            with self.subTest(raw=raw), self.assertRaises(hol_action.MetadataError):
+                response.read.return_value = raw
+                hol_action.scanner_version(self.workflow)
+        response.geturl.return_value = self.url.replace("a" * 40, "main")
+        response.read.return_value = b"3.61.0\n"
+        with self.assertRaisesRegex(hol_action.MetadataError, "unexpected upstream metadata response"):
+            hol_action.scanner_version(self.workflow)
+        fetch.side_effect = URLError("unavailable")
+        with self.assertRaisesRegex(hol_action.MetadataError, "could not read upstream scanner metadata"):
+            hol_action.scanner_version(self.workflow)
 
 
 if __name__ == "__main__":

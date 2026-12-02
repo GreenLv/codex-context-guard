@@ -143,10 +143,11 @@ verified commit directly on current `main`. The sole change must be a full-SHA
 pin and version comment for a higher patch release in the same HOL Action
 major/minor series. The SHA must match the upstream tag. The latest PR validation
 and HOL scan must pass on that head, and the scan must retain evidence for the
-current GitHub test merge. When a patch changes the bundled scanner version,
-check `scanner-version.txt` at the pinned upstream commit and update the HOL
-workflow's `--expected-scanner-version` along with its contract test. The
-additional changes require a reviewed fast-forward after both PR checks pass.
+current GitHub test merge. Before scanning, the HOL workflow reads
+`scanner-version.txt` from the exact upstream Action commit pinned in the
+checked-out workflow. Both reports must identify that scanner version, so the
+same patch rule covers updates that change the bundled scanner. Missing or
+invalid upstream metadata fails the workflow.
 
 The workflow only fetches Git objects from the PR. It executes the copy of the
 merge script from `main`. A private GitHub App installed only on this repository

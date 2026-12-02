@@ -14,17 +14,19 @@ from urllib.parse import urlencode
 
 from scripts.audit_commit_identity import violations
 
+from .hol_action import (
+    ACTION_VERSION,
+    HOL_PATH,
+    HOL_WORKFLOW,
+    PIN,
+    SHA_PATTERN,
+    UPSTREAM_ACTION,
+)
+
 REPOSITORY = "GreenLv/codex-context-guard"
-UPSTREAM_ACTION = "hashgraph-online/ai-plugin-scanner-action"
-HOL_WORKFLOW = "hol-plugin-scanner.yml"
-HOL_PATH = f".github/workflows/{HOL_WORKFLOW}"
 BRANCH_PREFIX = f"dependabot/github_actions/{UPSTREAM_ACTION}-"
 DEPENDABOT_ID = 49699333
-SHA = re.compile(r"[0-9a-f]{40}")
-VERSION = r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})"
-PIN = re.compile(
-    rf"(?m)^( +uses: {re.escape(UPSTREAM_ACTION)}@)([0-9a-f]{{40}})( # v){VERSION}$".encode()
-)
+SHA = re.compile(SHA_PATTERN)
 CHECKS = (("validation-shadow.yml", "PR validation required"), (HOL_WORKFLOW, "scan"))
 UPDATE_MAIN = """
 mutation($repository: ID!, $base: GitObjectID!, $head: GitObjectID!) {
@@ -181,7 +183,7 @@ def evaluate(repo: dict, endpoint: str, run: dict) -> Candidate:
         run["event"] == "pull_request" and run["conclusion"] == "success"
         and (run.get("head_repository") or {}).get("id") == repo["id"]
         and SHA.fullmatch(head) is not None
-        and re.fullmatch(re.escape(BRANCH_PREFIX) + VERSION, branch) is not None,
+        and re.fullmatch(re.escape(BRANCH_PREFIX) + ACTION_VERSION, branch) is not None,
         "completion event is outside the Dependabot HOL patch scope",
     )
     owner = repo["full_name"].split("/")[0]
