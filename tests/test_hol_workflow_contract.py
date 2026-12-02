@@ -55,7 +55,7 @@ class HolWorkflowContractTests(unittest.TestCase):
         self.assertIn("SOURCE_REPOSITORY: ${{ github.repository }}", self.workflow)
         self.assertIn('--expected-source-sha "$SOURCE_SHA"', self.workflow)
         self.assertIn('--expected-repository "$SOURCE_REPOSITORY"', self.workflow)
-        self.assertIn('--expected-scanner-version "3.59.0"', self.workflow)
+        self.assertIn('--expected-scanner-version "3.61.0"', self.workflow)
         self.assertNotIn("gh ", self.workflow)
         self.assertNotIn("workflow run", self.workflow)
 
