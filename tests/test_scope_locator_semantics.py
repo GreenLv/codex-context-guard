@@ -196,9 +196,28 @@ class ScopeLocatorPersistence(unittest.TestCase):
                         self.assertEqual(snapshot["revision"], json.loads(before)["content_hash"])
                         self.assertEqual(cg.load_state(session, payload)["requirements"][-1]
                                          ["verification_contract"]["mode"], "legacy_fallback")
-                    cg.dispatch({**payload, "hook_event_name": "SessionStart", "source": "resume"})
+                    resume = {**payload, "hook_event_name": "SessionStart", "source": "resume"}
+                    if damage == "missing":
+                        # A catalog gap invalidates the entire recovery scope.
+                        # Neither resume nor Stop may rewrite the committed cache.
+                        before = (session / "state.json").read_bytes()
+                        with self.assertRaisesRegex(cg.StateIntegrityError, "immutable prompt catalog"):
+                            cg.dispatch(resume)
+                        warning = cg.safe_dispatch(resume)
+                        self.assertEqual(set(warning), {"systemMessage"})
+                        self.assertIn("immutable prompt catalog", warning["systemMessage"])
+                        ordinary = {**payload, "hook_event_name": "PreToolUse", "tool_name": "exec_command",
+                                    "tool_input": {"cmd": "cat spec.txt"}}
+                        self.assertEqual(cg.safe_dispatch(ordinary), {})
+                        self.assertEqual((session / "state.json").read_bytes(), before)
+                        self.assertFalse(record_path.exists())
+                    else:
+                        cg.dispatch(resume)
                     loaded = cg.load_state(session, payload)
-                    cg.validate_state_integrity(loaded)
+                    # The in-memory integrity diagnostic is intentionally not committed.
+                    cg.validate_state_integrity(json.loads((session / "state.json").read_bytes()))
+                    if damage != "missing":
+                        cg.validate_state_integrity(loaded)
                     contract = loaded["requirements"][-1]["verification_contract"]
                     if damage == "intact":
                         self.assertEqual(contract["mode"], "enforced")
@@ -215,8 +234,15 @@ class ScopeLocatorPersistence(unittest.TestCase):
                         self.assertEqual(contract["obligations"], [])
                         if damage in {"missing", "changed", "binding", "unbound"}:
                             self.assertEqual(loaded["requirements"][-1]["status"], "pending")
-                            cg.dispatch({**payload, "hook_event_name": "Stop",
-                                         "last_assistant_message": "任务已经全部完成。"})
+                            stop = {**payload, "hook_event_name": "Stop",
+                                    "last_assistant_message": "任务已经全部完成。"}
+                            if damage == "missing":
+                                self.assertEqual(loaded["integrity"]["status"], "failed")
+                                self.assertFalse(cg.safe_dispatch(stop).get("continue", True))
+                                self.assertEqual((session / "state.json").read_bytes(), before)
+                                self.assertFalse(record_path.exists())
+                            else:
+                                cg.dispatch(stop)
                             stopped = cg.load_state(session, payload)
                             self.assertEqual(stopped["requirements"][-1]["status"], "pending")
                             self.assertEqual(stopped["proofs"], [])
