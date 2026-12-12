@@ -12,7 +12,7 @@ Context Guard helps Codex remember what you asked for in a long task. After `/co
 
 For example, if you ask Codex to edit one file and run a test, a successful read alone cannot prove that the file changed or that the test ran. Ordinary edits, commits and pushes use Codex's existing permissions.
 
-**Context Guard 0.19.0** checks that a supported edit took effect and can recover a fully staged request after an interrupted write. [Release notes](docs/releases/v0.19.0.md)
+**Context Guard 0.19.0** checks that a supported edit took effect and can recover a fully staged request after an interrupted write. See the [release notes](docs/releases/v0.19.0.md).
 
 **To upgrade from 0.18.0**, finish active tasks and quit Codex Desktop before switching. This release changes the runtime and requires the [stopped-client upgrade](docs/UPGRADE_0_19_0.md).
 
