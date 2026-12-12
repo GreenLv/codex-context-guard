@@ -1335,10 +1335,11 @@ class ExplicitWindowsShellTests(unittest.TestCase):
             'budgets': {'elapsed': {'relative': 0.1, 'absolute': 0.05}},
         }), encoding='utf-8')
         output = self.root / 'missing-shell.json'
-        argv = ['perf_ab', '--baseline', str(REPO_ROOT), '--candidate', str(REPO_ROOT),
+        argv = ['perf_ab', '--baseline', str(self.root), '--candidate', str(self.root),
                 '--attempts', '20', '--formal', '--scope-manifest', str(manifest),
                 '--out', str(output)]
         with patch.object(sys, 'argv', argv), patch.object(sys, 'platform', 'win32'), \
+                patch.object(sys, 'stderr', new_callable=io.StringIO) as errors, \
                 patch.object(self.driver, 'load_hasher', return_value=True), \
                 patch.object(self.driver, 'tree_digest', return_value=digest), \
                 patch.object(self.driver, 'source_identities', return_value={}), \
@@ -1346,6 +1347,7 @@ class ExplicitWindowsShellTests(unittest.TestCase):
                 self.assertRaises(SystemExit) as stopped:
             self.driver.main()
         self.assertEqual(stopped.exception.code, 2)
+        self.assertIn("requires --windows-shell", errors.getvalue())
         spawn.assert_not_called()
         self.assertFalse(output.exists())
 
