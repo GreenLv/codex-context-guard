@@ -140,7 +140,15 @@ def project_current_action(
             if len(agents) != 1 or item.get("id") not in agents[0].get(field, []):
                 continue
         eligible = True
-        if "core_origin_prompt_id" in evidence:
+        # An explicit file-existence probe establishes only readiness for
+        # this named test. A host can give a probe its own turn. It cannot
+        # prove the test ran, select a different target or supply a proof.
+        probe = (origin_pid is None and action == "test_verify"
+                 and fact.get("kind") == "readiness"
+                 and fact.get("predicate") == "file_exists"
+                 and fact.get("target") == target and fact.get("prompt_id") == prompt_id
+                 and fact.get("unit") == active and evidence.get("origin") != "subagent")
+        if "core_origin_prompt_id" in evidence and not probe:
             if (origin_root is None or prompt_units.get(origin_pid) != active
                     or type(origin_root.get("core_event_seq")) is not int):
                 continue

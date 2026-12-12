@@ -33,6 +33,7 @@ assert SPEC and SPEC.loader
 cg = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(cg)
 
+from tests import test_host_terminal_wire as host_wire  # noqa: E402
 from tests.test_cg122_p0_counterexamples import (  # noqa: E402
     SCHEMA10_PARKED_FIXTURE,
     P0Harness,
@@ -48,28 +49,49 @@ class ContinuityBoundaryTests(P0Harness):
         """[CONTINUITY] A completed unit never blocks a new request: the
         next plain prompt opens a NEW unit and the completed one stays
         completed with its passing evidence."""
-        target = self.project / "spec.txt"
-        target.write_text("subject", encoding="utf-8")
-        with mock.patch.object(cg.secrets, "token_urlsafe", return_value="p0token"):
-            self.dispatch(
-                "UserPromptSubmit",
-                prompt=f"$context-guard\n请先核对 {target} 后修复文档。",
-            )
-        self.dispatch(
-            "PostToolUse",
-            tool_name="shell",
-            tool_input={"command": f"cat {target}"},
-            tool_response={"exit_code": 0, "output": "subject"},
-        )
-        self.dispatch("Stop", last_assistant_message="任务已经全部完成。")
-        state = self.state()
+        host = host_wire.HostTerminalWireTests()
+        host.setUp()
+        self.addCleanup(host.doCleanups)
+        target = host.cwd / "spec.txt"
+        host.write_file(target, "subject\n")
+        # Name the repaired file explicitly so the edit and its readbacks
+        # have a deterministic single-object contract.
+        host.start(f"请修改 {host.root_target(target)}，并核对改动后的文件。")
+        host.readback("before", target, "subject\n")
+        host.patch("edit", target, "subject\n", "corrected subject\n")
+        host.readback("after", target, "corrected subject\n")
+        host_wire.cg.dispatch(host.event("Stop", last_assistant_message="任务已经全部完成。"))
+        state = host.state()
         self.assertEqual(state["work_units"][0]["status"], "completed")
-        self.prompt("请开始新的独立事项：整理文档索引。")
-        state = self.state()
+        self.assertEqual(state["requirements"][0]["status"], "pass")
+        host_wire.cg.dispatch(host.event("UserPromptSubmit", prompt="请开始新的独立事项：整理文档索引。"))
+        state = host.state()
         self.assertEqual(len(state["work_units"]), 2)
         self.assertEqual(state["work_units"][0]["status"], "completed")
         self.assertEqual(state["work_state"]["active_work_unit_id"], "WU0002")
         self.assertIsNone(self.unit(state, "WU0002")["parent_id"])
+
+    def test_original_unspecified_repair_cannot_complete_from_read_alone(self) -> None:
+        """The original request names a review target, not a repair target."""
+        for inline_activation in (False, True):
+            with self.subTest(inline_activation=inline_activation):
+                host = host_wire.HostTerminalWireTests()
+                host.setUp()
+                self.addCleanup(host.doCleanups)
+                target = host.cwd / "spec.txt"
+                host.write_file(target, "subject\n")
+                request = f"请先核对 {host.root_target(target)} 后修复文档。"
+                if inline_activation:
+                    host_wire.cg.dispatch(host.event(
+                        "UserPromptSubmit", prompt=f"$context-guard\n{request}"))
+                else:
+                    host.start(request)
+                host.readback("only-read", target, "subject\n")
+                self.assertEqual(host_wire.cg.dispatch(
+                    host.event("Stop", last_assistant_message="任务已经全部完成。")), {})
+                state = host.state()
+                self.assertNotEqual(state["work_units"][0]["status"], "completed")
+                self.assertNotEqual(state["requirements"][0]["status"], "pass")
 
     def test_explicit_cancel_isolates_unit_and_never_marks_pass(self) -> None:
         """[CONTINUITY] An explicit task cancel keeps auditable isolation:

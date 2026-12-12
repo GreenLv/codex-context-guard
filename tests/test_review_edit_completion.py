@@ -53,6 +53,62 @@ class EditCompletionReviewTests(unittest.TestCase):
         self.assertEqual(self.stop(), {})
         self.assertEqual(self.host.state()["requirements"][0]["status"], "pass")
 
+    def test_read_before_edit_and_matching_readback_complete_silently(self):
+        self.start()
+        self.host.readback("before", self.target, "before\n")
+        self.host.patch("edit", self.target, "before\n", "after\n")
+        self.host.readback("after", self.target, "after\n")
+        self.assertEqual(self.stop(), {})
+        state = self.host.state()
+        self.assertEqual(state["requirements"][0]["status"], "pass")
+        self.assertEqual(state["work_units"][0]["status"], "completed")
+
+    def test_multiple_post_edit_readbacks_remain_ambiguous(self):
+        self.start()
+        self.host.readback("before", self.target, "before\n")
+        self.host.patch("edit", self.target, "before\n", "after\n")
+        self.host.readback("after-one", self.target, "after\n")
+        self.host.readback("after-two", self.target, "after\n")
+        self.assertEqual(self.stop().get("decision"), "block")
+        state = self.host.state()
+        self.assertEqual(state["requirements"][0]["status"], "pending")
+        self.assertIn("evidence_ambiguous", state["decision_log"][-1]["reason_codes"])
+
+    def test_conflicting_post_edit_reads_do_not_certify(self):
+        self.start()
+        self.host.readback("before", self.target, "before\n")
+        self.host.patch("edit", self.target, "before\n", "after\n")
+        self.host.readback("after-one", self.target, "after\n")
+        self.host.write_file(self.target, "other\n")
+        self.host.readback("after-two", self.target, "other\n")
+        self.stop()
+        self.assertEqual(self.host.state()["requirements"][0]["status"], "pending")
+
+    def test_failed_host_edit_does_not_select_readback(self):
+        self.start()
+        self.host.readback("before", self.target, "before\n")
+        self.host.patch("failed-edit", self.target, "before\n", "after\n", status="failed")
+        self.host.readback("after", self.target, "after\n")
+        self.stop()
+        self.assertEqual(self.host.state()["requirements"][0]["status"], "pending")
+
+    def test_two_reads_without_edit_cannot_certify(self):
+        self.start()
+        self.host.readback("before-one", self.target, "before\n")
+        self.host.readback("before-two", self.target, "before\n")
+        self.stop()
+        self.assertEqual(self.host.state()["requirements"][0]["status"], "pending")
+
+    def test_edit_of_different_file_does_not_select_readback(self):
+        other = self.host.cwd / "other.txt"
+        self.host.write_file(other, "before\n")
+        self.start()
+        self.host.readback("before", self.target, "before\n")
+        self.host.patch("edit-other", other, "before\n", "after\n")
+        self.host.readback("after", self.target, "before\n")
+        self.stop()
+        self.assertEqual(self.host.state()["requirements"][0]["status"], "pending")
+
     def test_incomplete_work_is_not_reported_as_must_repeat(self):
         self.start()
         self.host.readback("read", self.target, "before\n")

@@ -38,6 +38,18 @@ REQUIRED_MODULES = [
 
 
 class InstalledSmokeTests(unittest.TestCase):
+    def test_smoke_failure_does_not_echo_arguments_or_child_output(self) -> None:
+        from unittest import mock
+
+        from scripts import smoke_installed as smoke
+
+        marker = "SYNTHETIC_PRIVATE_DATA"
+        failure = subprocess.CompletedProcess([], 2, stdout=marker, stderr=marker)
+        with mock.patch.object(smoke.subprocess, "run", return_value=failure):
+            with self.assertRaisesRegex(RuntimeError, "exit 2") as caught:
+                smoke.run(["fixture", marker], environment={})
+        self.assertNotIn(marker, str(caught.exception))
+
     def test_plugin_root_is_required_without_touching_old_cache(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

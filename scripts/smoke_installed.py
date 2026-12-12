@@ -32,8 +32,7 @@ def run(
     )
     if result.returncode != 0:
         raise RuntimeError(
-            f"command failed ({result.returncode}): {shlex.join(command)}\n"
-            f"{result.stdout}{result.stderr}"
+            f"installed smoke command failed (exit {result.returncode})"
         )
     return result
 
@@ -393,6 +392,15 @@ def main() -> int:
         if "stage-disposition" in restored_context:
             raise RuntimeError("recovery context still carries advanced commands")
 
+        # Evidence from the original turn predates the user's new requirement.
+        # Observe a fresh success in the resumed unit after compaction.
+        hook(
+            runtime, environment,
+            payload("PostToolUse", "turn-after-compact",
+                    tool_name="Bash", tool_use_id="resumed-verification",
+                    tool_input={"command": "synthetic recovery verification"},
+                    tool_response={"exit_code": 0, "output": "recovery verified"}),
+        )
         token = option_from_command_context(restored_context, "--token")
         common = [
             "--data-dir",
@@ -420,11 +428,13 @@ def main() -> int:
             environment=environment,
         )
         snapshot = json.loads(status.stdout)
-        warning_evidence = next(
-            item
-            for item in snapshot["recent_successful_evidence"]
+        successes = [
+            item for item in snapshot["recent_successful_evidence"]
             if item["tool"] == "Bash"
-        )
+        ]
+        if len(successes) < 2:
+            raise RuntimeError("missing original or resumed shell evidence")
+        resumed_evidence = max(successes, key=lambda item: int(item["id"][1:]))
         visual_evidence = next(
             (
                 item
@@ -445,7 +455,7 @@ def main() -> int:
             for item in snapshot["recent_successful_evidence"]
         ):
             raise RuntimeError("unstructured SMOKE_PASS was treated as success")
-        evidence_id = warning_evidence["id"]
+        evidence_id = resumed_evidence["id"]
         stage_arguments = [
             sys.executable,
             str(runtime),

@@ -18689,7 +18689,79 @@ def _minimal_subject_cover(
     return cover, covered >= required_subjects
 
 
-def derive_ordinary_proofs(state: dict[str, Any]) -> list[dict[str, Any]]:
+def _exclude_pre_edit_readbacks(
+    state: dict[str, Any], item: dict[str, Any], required: list[str],
+    eligible: list[dict[str, Any]], session_dir: Path,
+    *, context: "EvaluationContext | None" = None,
+) -> list[dict[str, Any]]:
+    """Exclude proven pre-edit reads only for a single explicit file edit.
+
+    A satisfied source-bound edit projection and a still-current readback are
+    prerequisites. Unknown records and every post-edit read stay candidates,
+    preserving the existing ambiguity rule when more than one remains.
+    """
+    contract = item.get("verification_contract") or {}
+    if (contract.get("clause_operation") != "local_edit" or len(required) != 1
+            or sum(required[0] in row.get("readback_subjects", []) for row in eligible) < 2):
+        return eligible
+    basis = _current_action_basis(
+        state, "local_edit", "", session_dir, include_satisfied=True,
+        include_unready=True, allowed_item_ids={item["id"]}, _context=context,
+    )
+    if (basis is None or basis.get("requirement_id") != item.get("id")
+            or basis.get("source_prompt_id") != item.get("prompt_id")
+            or basis.get("predicate_state") != "satisfied"
+            or not basis.get("core_projection", {}).get("certifiable")
+            or not _edit_readback_still_current(state, basis)):
+        return eligible
+    target = basis.get("target")
+    facts = basis.get("core_snapshot", {}).get("facts", [])
+    edits = [fact for fact in facts if isinstance(fact, dict)
+             and fact.get("requirement_id") == item.get("id")
+             and fact.get("kind") == "action_event"
+             and fact.get("predicate") == "edit_applied"
+             and fact.get("outcome") == "success"
+             and fact.get("target") == target]
+    if len(edits) != 1:
+        return eligible
+    edit_id = str(edits[0].get("source_id") or "").removeprefix("result:")
+    edit_rows = [row for row in state.get("evidence", [])
+                 if isinstance(row, dict) and row.get("id") == edit_id]
+    if len(edit_rows) != 1:
+        return eligible
+    edit = edit_rows[0]
+    edit_obs = edit.get("core_observation")
+    edit_call_seq, edit_result_seq = edit.get("core_call_seq"), edit.get("core_result_seq")
+    if (edit.get("outcome_basis") != "host_transcript_file_change"
+            or not isinstance(edit_obs, dict) or edit_obs.get("predicate") != "edit_applied"
+            or (edit_obs.get("canonical_target") or edit_obs.get("target")) != target
+            or type(edit_call_seq) is not int or type(edit_result_seq) is not int
+            or edits[0].get("seq") != edit_result_seq or edit_call_seq >= edit_result_seq):
+        return eligible
+    pre_ids: set[str] = set()
+    for row in eligible:
+        observed = row.get("core_observation")
+        seq = row.get("core_result_seq")
+        if (row.get("outcome_basis") != "host_transcript_exit_code"
+                or not isinstance(observed, dict) or observed.get("kind") != "state_readback"
+                or observed.get("predicate") != "content_hash"
+                or observed.get("outcome") != "success"
+                or (observed.get("canonical_target") or observed.get("target")) != target
+                or set(row.get("readback_subjects", [])) != set(required)
+                or type(seq) is not int or seq >= edit_call_seq):
+            continue
+        if any(fact.get("kind") == "readiness" and fact.get("outcome") == "success"
+               and fact.get("target") == target and fact.get("requirement_id") == item.get("id")
+               and fact.get("source_id") == "result:" + str(row.get("id"))
+               and fact.get("seq") == seq for fact in facts if isinstance(fact, dict)):
+            pre_ids.add(str(row["id"]))
+    return [row for row in eligible if str(row.get("id")) not in pre_ids]
+
+
+def derive_ordinary_proofs(
+    state: dict[str, Any], *, session_dir: Path | None = None,
+    context: "EvaluationContext | None" = None,
+) -> list[dict[str, Any]]:
     """Derive ordinary non-visual proofs from the ledger and bound evidence.
 
     Only ``subject_readback`` obligations on the ``artifact`` surface and
@@ -18738,6 +18810,10 @@ def derive_ordinary_proofs(state: dict[str, Any]) -> list[dict[str, Any]]:
                     # reading beyond the required subjects is a superset and
                     # fails closed.
                     eligible = _proof_capable_evidence(state, item, "artifact")
+                    if session_dir is not None:
+                        eligible = _exclude_pre_edit_readbacks(
+                            state, item, required, eligible, session_dir, context=context,
+                        )
                     cover, complete = _minimal_subject_cover(
                         eligible, set(required), field="readback_subjects"
                     )
@@ -22500,6 +22576,23 @@ def _observed_readback_still_current(observed: Any) -> bool:
         hashlib.sha256(current).hexdigest(), observed["content_sha256"])
 
 
+def _has_unbound_sequential_repair(source: str) -> bool:
+    """Recognize only a bounded review-then-repair request with no edit target.
+
+    The earlier file locator belongs to the review. It cannot by itself name
+    the later generic document to repair or turn that read into edit proof.
+    """
+    paths = [subject for subject in prompt_subjects(source) if subject.get("kind") == "path"]
+    if len(paths) != 1:
+        return False
+    view = instruction_text(source)
+    return bool(re.fullmatch(
+        r"\s*(?:\$context-guard\s*)?(?:请|麻烦|帮我)?\s*先\s*"
+        r"(?:核对|检查)\s+后\s*(?:再)?\s*(?:修复|修改|修正)"
+        r"\s*(?:文档|文件|文稿)\s*[。.!]?\s*", view,
+    ))
+
+
 def checkpoint_edit_effect_issues(
     state: dict[str, Any], checkpoint: dict[str, Any], session_dir: Path,
     *, context: "EvaluationContext | None" = None,
@@ -22547,6 +22640,9 @@ def checkpoint_edit_effect_issues(
                         issues.append(f"{item['id']} has no verified requirement source")
                         continue
                 if _information_delivery_item(item):
+                    continue
+                if _has_unbound_sequential_repair(source):
+                    issues.append(f"{item['id']} has no verified current edit result")
                     continue
                 clauses = _semantic_clause_metadata(source)["clauses"]
                 ambiguous_edit = any(
@@ -23471,7 +23567,7 @@ def handle_stop(
             )
         # Ordinary terminal completion: bind uniquely supported evidence and
         # close the unit only when verification is complete and unambiguous.
-        for manifest in derive_ordinary_proofs(state):
+        for manifest in derive_ordinary_proofs(state, session_dir=session_dir, context=evaluation):
             append_normalized_proof(state, manifest)
         evaluation.new_phase("ordinary_proofs_derived")
         unresolved_all = unresolved_proof_obligations(state)

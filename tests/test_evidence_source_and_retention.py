@@ -162,6 +162,26 @@ class EvidenceSourceAndRetentionTests(unittest.TestCase):
         self.assertTrue(cg._proof_evidence_current(state, item, state["evidence"][-1]))
         self.assertTrue(cg.derive_ordinary_proofs(state))
 
+    def test_separate_turn_probe_never_certifies_a_test_run(self):
+        from tests.test_incident_library_regression import CaseFixture
+
+        fixture = CaseFixture("separate-probe")
+        suite = Path(fixture.root) / "suite.py"
+        suite.write_text("def test_ok(): assert True", encoding="utf-8")
+        fixture.prompt(f'继续执行，运行 "{suite}" 的测试。')
+        fixture.ready_file(suite)
+        state = fixture.state()
+        probe = state["evidence"][-1]
+        self.assertIsNone(probe["core_origin_prompt_id"])
+        self.assertFalse(cg._proof_evidence_current(state, state["requirements"][0], probe))
+        # A result with no source cannot become a test-pass fact either.
+        fixture.after("exec_command", {"cmd": f'python -m pytest "{suite}"'},
+                      {"exit_code": 0, "output": "1 passed"})
+        result = fixture.stop("任务完成。")
+        self.assertEqual(result.get("decision"), "block")
+        self.assertTrue(fixture.state()["open_items"])
+        self.assertEqual(fixture.stop("任务完成。"), {})
+
     def test_multiple_roots_in_one_turn_are_not_assigned_arbitrarily(self):
         h = self.wire
         h.start(f"请读取 {self.target}。")
