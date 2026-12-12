@@ -126,13 +126,40 @@ def project_current_action(
         fact = evidence["core_observation"]
         if fact.get("unit") not in unit_by_id or fact.get("prompt_id") not in roots:
             continue
+        # Source attribution applies to every new fact, not just edits. An
+        # old turn's late result must not be promoted to a new work unit by
+        # the result-arrival sequence. Commit/push may retain an earlier
+        # repository selection within the same unit, but never another unit.
+        origin_pid = evidence.get("core_origin_prompt_id")
+        origin_root = roots.get(origin_pid) if isinstance(origin_pid, str) else None
+        if evidence.get("origin") == "subagent":
+            actor = evidence.get("actor_id")
+            agents = [a for a in state.get("agents", []) if isinstance(a, dict)
+                      and isinstance(actor, str) and actor and a.get("agent_id") == actor]
+            field = "acceptance_ids" if str(item.get("id") or "").startswith("A") else "requirement_ids"
+            if len(agents) != 1 or item.get("id") not in agents[0].get(field, []):
+                continue
+        eligible = True
+        if "core_origin_prompt_id" in evidence:
+            if (origin_root is None or prompt_units.get(origin_pid) != active
+                    or type(origin_root.get("core_event_seq")) is not int):
+                continue
+            if (action not in {"local_commit", "remote_push"}
+                    and origin_root["core_event_seq"] < root["core_event_seq"]):
+                # Preserve source lineage for a late result crossing a newer
+                # root, but never use it to satisfy that root's predicate.
+                eligible = False
+        elif (action == "local_edit" and
+              (origin_root is None or type(origin_root.get("core_event_seq")) is not int
+               or origin_root["core_event_seq"] < root["core_event_seq"])):
+            continue
         eid = str(evidence.get("id") or "")
         call_seq, result_seq = evidence.get("core_call_seq"), evidence.get("core_result_seq")
         if (type(call_seq) is not int or type(result_seq) is not int
                 or not 0 < call_seq < result_seq <= watermark):
             continue
-        events.append((call_seq, f"call:{eid}", dict(type="call", evidence=evidence)))
-        events.append((result_seq, f"result:{eid}", dict(type="result", evidence=evidence)))
+        events.append((call_seq, f"call:{eid}", dict(type="call", evidence=evidence, eligible=eligible)))
+        events.append((result_seq, f"result:{eid}", dict(type="result", evidence=evidence, eligible=eligible)))
     events.sort(key=lambda row: row[0])
     sequence = {key: seq for seq, key, _ in events}
     if len({seq for seq, _, _ in events}) != len(events):
@@ -179,19 +206,12 @@ def project_current_action(
                                        else observed["target"])
             source_row["target_kind"] = "filesystem"
             origin_pid = evidence.get("core_origin_prompt_id")
-            if isinstance(origin_pid, str) and origin_pid in root_ids:
+            if (isinstance(origin_pid, str) and origin_pid in root_ids
+                    and str(roots[origin_pid].get("turn_id") or origin_pid)
+                    == str(observed.get("turn") or "")):
                 source_row["origin_root_source_id"] = root_ids[origin_pid]
         sources.append(source_row)
-        if event["type"] != "result":
-            continue
-        # A prior-root edit cannot prove a new edit requirement in the same
-        # work unit. Commit/push lineage is different: its earlier sourced
-        # repository selection is an intentional prerequisite.
-        origin_pid = evidence.get("core_origin_prompt_id")
-        origin_root = roots.get(origin_pid) if isinstance(origin_pid, str) else None
-        if (action == "local_edit" and
-                (origin_root is None or type(origin_root.get("core_event_seq")) is not int
-                 or origin_root["core_event_seq"] < root["core_event_seq"])):
+        if event["type"] != "result" or not event.get("eligible"):
             continue
         observed_target = (observed.get("canonical_target") if resolved_constraint is not None
                            else observed.get("target"))

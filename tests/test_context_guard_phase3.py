@@ -325,11 +325,11 @@ class OrdinaryTerminalCompletionTests(Phase3TestCase):
         # in the unit is verifiable, so the ordinary terminal path can
         # auto-close it. The "$context-guard" prefix forces activation.
         self.prompt(
-            f"$context-guard\n请先核对 {target} 后修复文档。",
+            f"$context-guard\n请读取 {target}。",
             turn="t1",
         )
         self.dispatch(
-            "PostToolUse",
+            "PostToolUse", turn="t1",
             tool_name="shell",
             tool_input={"command": f"cat {target}"},
             tool_response={"exit_code": 0, "output": "subject"},
@@ -376,6 +376,20 @@ class OrdinaryTerminalCompletionTests(Phase3TestCase):
         self.assertEqual(self.state()["work_units"][0]["status"], "active")
         self.assertIsNone(self.state().get("completion_checkpoint"))
 
+    def test_additional_input_same_turn_does_not_renew_correction_budget(self):
+        self.build_single_read_task()
+        state = self.state()
+        append_distinct_host_evidence(state)
+        cg.save_state(self.root / "private" / "sessions-v2" / "p3", state)
+        result = self.dispatch("Stop", turn="t1", last_assistant_message="任务已经全部完成。")
+        self.assertEqual(result.get("decision"), "block")
+        self.assertLessEqual(len(result["reason"]), 240)
+        self.prompt("继续读取 report.txt。", turn="t1")
+        self.assertEqual(self.state()["continuation_attempts"], 1)
+        self.assertEqual(self.dispatch("Stop", turn="t1", last_assistant_message="任务已经全部完成。"), {})
+        self.prompt("继续读取 report.txt。", turn="t2")
+        self.assertEqual(self.state()["continuation_attempts"], 0)
+
     def test_second_correction_is_silent_and_pending_is_preserved(self) -> None:
         self.build_single_read_task()
         state = self.state()
@@ -415,7 +429,7 @@ class AdapterReadbackConformanceTests(Phase3TestCase):
         # auto-close.
         return (
             "$context-guard\n"
-            f"请先读取 {skill_file} 与 {threads} 中的决定,再修复对应脚本。"
+            f"请读取 {skill_file} 与 {threads} 中的决定。"
         )
 
     def test_windows_shell_read_preserves_drive_path_backslashes(self) -> None:

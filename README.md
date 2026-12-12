@@ -10,7 +10,9 @@
 
 Context Guard helps Codex remember what you asked for in a long task. After `/compact` or a resume, it brings back the requirements that are still open. When Codex says the whole task is done, Context Guard checks for evidence that matches those requirements.
 
-For example, if you ask Codex to edit one file and run a test, a successful file read or an unrun test still leaves work open. Ordinary edits, commits and pushes use Codex's existing permissions.
+For example, if you ask Codex to edit one file and run a test, a successful read alone cannot prove that the file changed or that the test ran. Ordinary edits, commits and pushes use Codex's existing permissions.
+
+**0.19.0 is an unreleased source candidate.** It checks the file read back after an edit and reduces repeated work during recovery. Keep 0.18.0 for daily use. Test this candidate only in a fresh isolated Codex home. [Candidate notes](CHANGELOG.md)
 
 **Latest release: 0.18.0.** If you use the 0.17.3 stable entry, you can upgrade between turns while Codex stays open once the tool confirms compatibility. Pause new operations until the switch finishes. [release notes](docs/releases/v0.18.0.md) · [upgrade guide](docs/UPGRADE_0_18_0.md)
 

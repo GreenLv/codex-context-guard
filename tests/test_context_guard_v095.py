@@ -367,7 +367,7 @@ class V095AutoProofTests(unittest.TestCase):
 
     def test_artifact_subject_readback_is_derived_from_a_real_read(self) -> None:
         path = "/tmp/cg-v095/report-final.md"
-        self.prompt(f"实现并验证：总结 {path} 的关键结果，必须逐条核对后交付。")
+        self.prompt(f"$context-guard\n请读取 {path}，必须逐条核对后交付。")
         # A registered read adapter reading the subject in its *input* is the
         # only surface that binds a readback subject.
         evidence_id = self.record_tool(
@@ -395,7 +395,7 @@ class V095AutoProofTests(unittest.TestCase):
             {
                 item["id"]
                 for item in cg.prompt_subjects(
-                    f"实现并验证：总结 {path} 的关键结果，必须逐条核对后交付。"
+                    f"$context-guard\n请读取 {path}，必须逐条核对后交付。"
                 )
             }
         )

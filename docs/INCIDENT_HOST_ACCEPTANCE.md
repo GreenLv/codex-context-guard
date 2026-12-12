@@ -18,6 +18,12 @@ and set only that clone's local `core.autocrlf=false` and `core.eol=lf` before
 checkout. This is a maintainer source-materialization boundary, not a change to
 product attributes, global Git configuration or installation instructions.
 
+## Historical inventory retirement in the source candidate
+
+The source candidate retires `CGI-20260913-codex-archive-045` from the active historical acceptance inventory. The archived record and its original SHA-256 remain pinned because the retained material cannot reconstruct the original chain. The reviewed retirement manifest is `benchmarks/incidents/retired-cases.json` with SHA-256 `14b8dc384e17af98113e8b02db7d872842c66664fb0a583e29e32232ab5a6a0b`. This pending source change does not alter the previous release evidence. The generic bounded-diagnosis and invalid-control test continues to execute as an independent required control. The case is not counted as passed or as active.
+
+The case-registry denominator is 79 retained records with 58 active cases. The legacy lineage remains 16 retained records with 8 active cases. Every other active case retains its own required nodes and platform evidence. This source mapping does not establish native acceptance or publication.
+
 ## Generate the concrete plan
 
 Use the `plan` action with existing absolute paths for `--codex`, `--python`,

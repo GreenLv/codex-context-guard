@@ -4,6 +4,20 @@ The newest section describes the current release. Older version sections retain
 their original compatibility and acceptance boundaries; a pending item in a
 historical section describes that point in time.
 
+## 0.19.0 — Unreleased
+
+The source candidate uses the same Python 3.10+ standard-library runtime
+and nine Hook events. Default modes add no tool approval or prompt to the
+ordinary path. Files with unsupported diff shapes or unavailable readback
+remain unverified. A transcript beyond 64 MiB, a conflicting result or an
+incomplete last line cannot certify a terminal result.
+
+Keep using the published version for daily work. Use a fresh isolated HOME
+for each candidate installation. Preserve a session with a pending prompt
+transaction for the matching runtime to reconcile under its session lock.
+An older runtime does not know how to resume that transaction. Between-turns
+compatibility with this candidate has not been established.
+
 ## 0.18.0 — 2026-11-15
 
 The optional between-turns route is intended for a compatible existing stable-entry installation. The tool compares the installed old files with a retained verified old artifact and checks the new runtime. Pause starting new operations after the current turn ends and keep that pause through the switch. The official plugin add may remove the old cache; compatibility, a stable identity and an unchanged data root do not alone prove that an existing task continued.

@@ -242,7 +242,7 @@ class RouterRouteTableTests(_RouterHarness):
         import cg_hook
 
         recorded: list[bytes] = []
-        with mock.patch.object(cg_hook, "_delegate", side_effect=recorded.append):
+        with mock.patch.object(cg_hook, "_delegate", side_effect=lambda value, **kwargs: recorded.append(value)):
             rc, out, err = self._run_router(raw)
         return recorded, rc, out, err
 

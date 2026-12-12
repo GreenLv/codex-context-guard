@@ -93,7 +93,7 @@ class _PreReadStdin:
     fallback) and only calls ``.buffer.read()``.
     """
 
-    __slots__ = ("buffer",)
+    __slots__ = ("buffer", "_cg_decoded")
 
     def __init__(self, raw: bytes) -> None:
         import io  # lazy: the SAFE fast path never delegates
@@ -101,7 +101,7 @@ class _PreReadStdin:
         self.buffer = io.BytesIO(raw)
 
 
-def _delegate(raw_stdin: bytes, *, budget_started_at=_BUDGET_UNSET) -> None:
+def _delegate(raw_stdin: bytes, *, budget_started_at=_BUDGET_UNSET, decoded=None) -> None:
     """Run the heavy context_guard.py core in this process.
 
     Saves the second interpreter start for every non-fast-path event while
@@ -131,6 +131,8 @@ def _delegate(raw_stdin: bytes, *, budget_started_at=_BUDGET_UNSET) -> None:
     original_stdin = sys.stdin
     original_argv = sys.argv
     sys.stdin = _PreReadStdin(raw_stdin)  # type: ignore[assignment]
+    if decoded is not None:
+        sys.stdin._cg_decoded = (raw_stdin, decoded)
     sys.argv = [heavy, "hook"]
     try:
         if budget_started_at is _BUDGET_UNSET:
@@ -166,7 +168,7 @@ def main() -> int:
     # (e.g. {"event": "PreToolUse", ...}) and every non-PreToolUse event
     # delegate to the heavy core.
     if payload.get("hook_event_name") != "PreToolUse":
-        _delegate(raw)
+        _delegate(raw, decoded=payload)
         return
 
     # Only canonical PreToolUse needs classification and protocol adapters.

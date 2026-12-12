@@ -1,5 +1,21 @@
 # Privacy and Data Handling
 
+## 0.19.0 source candidate
+
+A session may briefly contain a private `prompt-transaction.json` with the
+same derived content as `state.json` and the previous state hash. A failure
+can leave it present for reconciliation. Treat it as private session data.
+Pending transactions protect the session from automatic cleanup. The
+source prompt files stay immutable. A tool observation can refer to the
+local prompt identifier used for attribution. Two optional boolean flags
+on the attempt and prompt indicate whether an active task was resumed.
+Invocation ordering is checked in memory. No transcript index is stored.
+
+A handoff lists the tool and outcome for recent observations. Previous
+input and output summaries remain local. Filtering applies to derived
+summaries, recovery and exports. It cannot recognize every free-form
+secret or remove secrets from an immutable user input.
+
 ## Commentary native replay candidate
 
 The optional zero-model `commentary_chain/v1` replay keeps its input manifest,
@@ -281,7 +297,8 @@ Evidence, diagnostics, and exports apply two layers. Structured sanitization
 replaces the whole value under a documented set of sensitive key names —
 `password`, `passwd`, `pwd`, `secret`, `secret_key`, `api_key`, `apikey`,
 `access_key`, `access_token`, `refresh_token`, `auth_token`, `client_secret`,
-`private_key`, `bearer`, `authorization`, `credentials` — matched
+`private_key`, `bearer`, `authorization`, `credentials`,
+  `token`, `session_token`, `cookie`, `set-cookie` — matched
 case-insensitively and ignoring separator shape, including values nested in
 JSON-encoded tool-response strings. A text fallback additionally recognizes
 serialized JSON key/value forms (quoted or escaped), common token shapes

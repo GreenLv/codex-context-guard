@@ -5,6 +5,18 @@ Earlier candidate sections retain their original pending gates and failures;
 later outcomes do not retroactively change those observations. For the public
 release identity, follow the version's GitHub Release separately.
 
+## 0.19.0 — Unreleased source candidate
+
+Development regressions cover interrupted input, edit and readback ordering,
+late tool results, evidence retention, command spelling, redaction and
+recovery. Source replay cannot establish client behavior or installation.
+The historical inventory retains one retired diagnostic report outside its
+66 active rows. A separate positive and negative diagnostic control remains
+mandatory. The original incident has no reproducible rejection chain.
+
+Exact candidate CI, HOL, installed and native results require separate
+receipts. Prior release evidence does not certify this candidate.
+
 ## 0.18.0 — release-source evidence (2026-11-15)
 
 Version 0.18.0 adds an optional between-turns upgrade at the stable identity. The [acceptance report](https://github.com/GreenLv/codex-context-guard/releases/download/v0.18.0/context-guard-0.18.0-acceptance.json) identifies source checks, the exact ZIP and native-platform results; installed parity, CI and publication remain separate subjects. The old task's continuation and the new task's actual Hook execution need native evidence tied to the same artifact and data root. A fresh CLI stdio inventory does not by itself establish Desktop GUI loading or old-task continuity. Normal Hook review remains part of the official workflow.

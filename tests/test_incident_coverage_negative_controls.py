@@ -8,6 +8,7 @@ accept several of these forgeries.
 """
 
 import copy
+import hashlib
 import json
 import os
 import subprocess
@@ -15,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -50,6 +52,12 @@ class IncompleteExceptionControls(unittest.TestCase):
         self.exceptions = json.loads(
             (REPO_ROOT / "tests/fixtures/incidents/incomplete_case_exceptions.json")
             .read_text(encoding="utf-8"))
+        # Exercise the exception validator on a synthetic active version of
+        # the retired case. The live coverage table stays retired and is
+        # independently checked by the retirement forgery controls below.
+        retired_id = "CGI-20260913-codex-archive-045"
+        self.index["case_registry"]["records"][retired_id]["status"] = "active"
+        next(row for row in self.base["cases"] if row["id"] == retired_id)["status"] = "active"
 
     def _rows(self):
         errors: list[str] = []
@@ -117,6 +125,12 @@ class ExceptionBypassControls(unittest.TestCase):
         self.exceptions = json.loads(
             (REPO_ROOT / "tests/fixtures/incidents/incomplete_case_exceptions.json")
             .read_text(encoding="utf-8"))
+        # Exercise the exception validator on a synthetic active version of
+        # the retired case. The live coverage table stays retired and is
+        # independently checked by the retirement forgery controls below.
+        retired_id = "CGI-20260913-codex-archive-045"
+        self.index["case_registry"]["records"][retired_id]["status"] = "active"
+        next(row for row in self.base["cases"] if row["id"] == retired_id)["status"] = "active"
 
     def _validate(self, index, coverage, exceptions):
         errors: list[str] = []
@@ -186,6 +200,106 @@ class ExceptionBypassControls(unittest.TestCase):
         exceptions["exceptions"][0]["status"] = "draft"
         errors = self._validate(self.index, self.base, exceptions)
         self.assertTrue(any("not approved" in e for e in errors), errors)
+
+
+class RetiredCaseControls(unittest.TestCase):
+    """A retirement cannot erase a different case or suppress the control."""
+
+    def setUp(self):
+        self.index, self.coverage = load_pair()
+        self.rid = "CGI-20260913-codex-archive-045"
+        self.row = next(row for row in self.coverage["cases"] if row["id"] == self.rid)
+        self.record = self.index["case_registry"]["records"][self.rid]
+
+    def test_exact_case_is_retired_and_others_keep_denominator(self):
+        self.assertEqual(cic.validate_coverage(self.index, self.coverage), [])
+        self.assertEqual(self.row["status"], "retired")
+        self.assertEqual(self.record["status"], "retired")
+        self.assertEqual(self.index["case_registry"]["active_case_count"], 58)
+        self.assertEqual(self.index["legacy_source"]["active_case_count"], 8)
+        errors = []
+        with mock.patch.object(cic, "WINDOWS_NOT_REQUIRED_FROZEN",
+                               set(self.index["windows_not_required_case_ids"])):
+            verdicts = cic.validate_rows(self.coverage["cases"] + self.coverage["legacy"],
+                                         REPO_ROOT, errors)
+        self.assertEqual(sum(verdicts.values()), 66)
+        self.assertNotIn("excluded_incomplete", verdicts)
+        self.assertEqual(errors, [])
+
+    def test_changed_original_digest_is_rejected_even_if_both_tables_change(self):
+        self.record["record_sha256"] = "f" * 64
+        self.record["retirement"]["sha256"] = "f" * 64
+        self.row["retirement"]["sha256"] = "f" * 64
+        self.assertTrue(any("reviewed" in e for e in cic.validate_coverage(self.index, self.coverage)))
+
+    def test_reactivating_retired_case_is_rejected(self):
+        self.record["status"] = self.row["status"] = "active"
+        self.index["case_registry"]["active_case_count"] += 1
+        self.coverage["denominator"]["case_registry"]["active"] += 1
+        self.assertTrue(any("retired" in e for e in cic.validate_coverage(self.index, self.coverage)))
+
+    def test_a_different_retirement_is_rejected(self):
+        case = next(row for row in self.coverage["cases"] if row["status"] == "active")
+        self.index["case_registry"]["records"][case["id"]]["status"] = case["status"] = "retired"
+        self.index["case_registry"]["active_case_count"] -= 1
+        self.coverage["denominator"]["case_registry"]["active"] -= 1
+        self.assertTrue(any("retired case inventory" in e for e in cic.validate_coverage(self.index, self.coverage)))
+
+    def test_retained_generic_control_runs_and_is_not_a_case(self):
+        rows = self.coverage["cases"] + self.coverage["legacy"]
+        controls = cic.retired_control_rows(rows)
+        self.assertEqual(len(controls), 1)
+        self.assertNotEqual(controls[0]["id"], self.rid)
+        errors = []
+        receipts = cic.execute_receipts(REPO_ROOT, controls, errors)
+        self.assertEqual(errors, [])
+        receipt = receipts[controls[0]["id"]]
+        self.assertTrue(receipt["executed"])
+        self.assertEqual(set(receipt["outcomes"].values()), {"passed"})
+
+    def test_release_consumer_requires_retained_control_receipt(self):
+        controls = cic.retired_control_rows(self.coverage["cases"] + self.coverage["legacy"])
+        report = {"valid": True, "errors": [],
+                  "candidate_binding": {"prepared_source_sha256": "a" * 64},
+                  "release_gate": {"closes_release_gate": True, "blocking_rows": []},
+                  "execution_receipts": {"active-example": {
+                      "executed": True, "nodeids": ["tests/test_x.py::t"],
+                      "outcomes": {"tests/test_x.py::t": "passed"}}}}
+        failures = cic.release_gate_failures(report, ["active-example", controls[0]["id"]])
+        self.assertTrue(any(controls[0]["id"] in failure for failure in failures), failures)
+        report["execution_receipts"][controls[0]["id"]] = {
+            "executed": True, "nodeids": ["tests/test_control.py::t"],
+            "outcomes": {"tests/test_control.py::t": "skipped"}}
+        failures = cic.release_gate_failures(report, ["active-example", controls[0]["id"]])
+        self.assertTrue(any("skipped" in failure and controls[0]["id"] in failure
+                            for failure in failures), failures)
+
+    def test_source_bytes_must_match_manifest_and_original(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            case = root / "source.json"
+            case.write_bytes(b"synthetic retained case")
+            pin = {"case_id": "synthetic", "path": "source.json",
+                   "sha256": hashlib.sha256(case.read_bytes()).hexdigest(),
+                   "introduced_commit": "a" * 40, "manifest_path": "retired.json"}
+            manifest = {"schema": "cgeval-retired-cases/v1",
+                        "entries": [{key: pin[key] for key in
+                                     ("case_id", "path", "sha256", "introduced_commit")}]}
+            manifest_path = root / "retired.json"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            pin["manifest_sha256"] = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+            with mock.patch.object(cic, "RETIRED_CASE_PINS", {"synthetic": pin}):
+                self.assertEqual(cic.validate_retirement_sources(root), [])
+                case.write_bytes(b"changed")
+                self.assertTrue(cic.validate_retirement_sources(root))
+                case.write_bytes(b"synthetic retained case")
+                manifest_path.write_text("{}", encoding="utf-8")
+                self.assertTrue(cic.validate_retirement_sources(root))
+
+    def test_changed_or_missing_control_pin_is_rejected(self):
+        self.record["retirement"]["control_locator"] = "tests/test_context_guard.py"
+        self.row["retirement"]["control_locator"] = "tests/test_context_guard.py"
+        self.assertTrue(any("reviewed" in e for e in cic.validate_coverage(self.index, self.coverage)))
 
 
 class CoverageForgeryTests(unittest.TestCase):
@@ -629,7 +743,7 @@ class ReleaseGateConsumerControls(unittest.TestCase):
         index, coverage = load_pair()
         rows = coverage["cases"] + coverage["legacy"]
         return [row["id"] for row in rows
-                if row.get("status") not in ("superseded", "legacy-superseded")]
+                if row.get("status") not in cic.INACTIVE_STATUSES]
 
     def base_report(self):
         return {"valid": True, "errors": [],

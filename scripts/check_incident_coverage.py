@@ -41,6 +41,28 @@ PLATFORM_RESULTS = {"passed", "failed", "not_run", "pending",
                     "environment_unavailable", "not_required"}
 SOURCE_RESULTS = {"passed", "failed", "not_run", "pending",
                   "environment_unavailable"}
+
+# One reviewed retirement, bound to its retained source and canonical manifest.
+# Its generic control remains mandatory but is not a historical case receipt.
+RETIRED_CASE_PINS = {
+    "CGI-20260913-codex-archive-045": {
+        "case_id": "CGI-20260913-codex-archive-045",
+        "path": "benchmarks/incidents/cases/CGI-20260913-codex-archive-045.json",
+        "sha256": "a98ba40a12b171084fff356bc16e56426198c0469fae4feb97ec8fbeca2fbc71",
+        "introduced_commit": "e4e0ce111d7613ee78ca092467f45fa02d6031a6",
+        "manifest_path": "benchmarks/incidents/retired-cases.json",
+        "manifest_sha256": "14b8dc384e17af98113e8b02db7d872842c66664fb0a583e29e32232ab5a6a0b",
+        "control_locator": "tests/test_incident_library_regression.py::WindowsPlatformSourceCases::test_cgi_2026_045_diagnose_bounded_and_controls_rejected",
+    },
+}
+INACTIVE_STATUSES = {"superseded", "legacy-superseded", "retired"}
+
+
+def retired_control_rows(rows: list) -> list[dict]:
+    retired = {row.get("id") for row in rows if row.get("status") == "retired"}
+    return [{"id": "retired-control:" + rid, "status": "control",
+             "test_locator": pin["control_locator"]}
+            for rid, pin in sorted(RETIRED_CASE_PINS.items()) if rid in retired]
 # Windows applicability is FROZEN from the library contract: only these case
 # ids are legitimately Windows-not-required. A pending-Windows row can never
 # waive itself into not_required; edits here require independent review.
@@ -57,6 +79,34 @@ MACOS_NOT_REQUIRED_FROZEN = frozenset({
     "CGI-20261005-codex-readonly-acl-0151-windows-verified",
     "CGI-20261005-codex-snapshot-bytes-0151-windows-verified",
 })
+
+
+def validate_retirement_sources(library_root: Path) -> list[str]:
+    """Compare pinned retirement manifest and retained record to library bytes."""
+    errors: list[str] = []
+    manifests: dict[str, dict] = {}
+    for rid, pin in RETIRED_CASE_PINS.items():
+        try:
+            manifest_path = library_root / pin["manifest_path"]
+            manifest_bytes = manifest_path.read_bytes()
+            if hashlib.sha256(manifest_bytes).hexdigest() != pin["manifest_sha256"]:
+                raise ValueError("retirement manifest hash differs")
+            if pin["manifest_path"] not in manifests:
+                manifests[pin["manifest_path"]] = json.loads(manifest_bytes.decode("utf-8"))
+            manifest = manifests[pin["manifest_path"]]
+            entries = manifest.get("entries") if isinstance(manifest, dict) else None
+            if (manifest.get("schema") != "cgeval-retired-cases/v1"
+                    or not isinstance(entries, list)):
+                raise ValueError("retirement manifest schema differs")
+            matching = [row for row in entries if isinstance(row, dict) and row.get("case_id") == rid]
+            if len(matching) != 1 or any(matching[0].get(key) != pin[key]
+                                         for key in ("case_id", "path", "sha256", "introduced_commit")):
+                raise ValueError("retirement manifest entry differs")
+            if hashlib.sha256((library_root / pin["path"]).read_bytes()).hexdigest() != pin["sha256"]:
+                raise ValueError("retired source record hash differs")
+        except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
+            errors.append(f"{rid}: retirement source verification failed: {type(exc).__name__}: {exc}")
+    return errors
 
 
 def _windows_required(rid: str) -> bool:
@@ -186,6 +236,30 @@ def validate_coverage(index: dict, coverage: dict) -> list[str]:
         errors.append("coverage library commit differs from the frozen index")
     registry = index["case_registry"]["records"]
     legacy = index["legacy_source"]["records"]
+    for rid, pin in registry.items():
+        if pin.get("status") not in {"active", "superseded", "retired"}:
+            errors.append(f"{rid}: invalid case status")
+    for rid, pin in legacy.items():
+        if pin.get("status") not in {"legacy-active", "legacy-superseded"}:
+            errors.append(f"{rid}: invalid legacy status")
+    retired = {rid for rid, pin in registry.items() if pin.get("status") == "retired"}
+    if retired != set(RETIRED_CASE_PINS):
+        errors.append("retired case inventory differs from the reviewed retirement pins")
+    for rid, expected in RETIRED_CASE_PINS.items():
+        record = registry.get(rid, {})
+        if (record.get("status") != "retired" or record.get("retirement") != expected
+                or record.get("record_sha256") != expected["sha256"]):
+            errors.append(f"{rid}: retired source identity differs from its reviewed pin")
+    for name, records, active_status in (("case_registry", registry, "active"),
+                                          ("legacy_source", legacy, "legacy-active")):
+        group = index[name]
+        if group.get("raw_record_count") != len(records):
+            errors.append(f"{name}: frozen record count differs from inventory")
+        actual = sum(pin.get("status") == active_status for pin in records.values())
+        if group.get("active_case_count") != actual:
+            errors.append(f"{name}: frozen active count differs from inventory")
+        if coverage.get("denominator", {}).get(name) != {"records": len(records), "active": actual}:
+            errors.append(f"{name}: coverage denominator differs from inventory")
 
     case_rows = coverage.get("cases", [])
     legacy_rows = coverage.get("legacy", [])
@@ -218,6 +292,10 @@ def validate_coverage(index: dict, coverage: dict) -> list[str]:
                     f"({row.get(field)!r} != {pin.get(field)!r})")
         if row.get("status") != pin.get("status"):
             errors.append(f"{rid}: status differs from the frozen library")
+        if pin.get("status") == "retired":
+            if row.get("retirement") != RETIRED_CASE_PINS.get(rid):
+                errors.append(f"{rid}: retirement record differs from the reviewed source pin")
+            continue
         if pin.get("status") == "superseded":
             if row.get("successor") != pin.get("successor"):
                 errors.append(
@@ -310,7 +388,8 @@ def check_exception_inventory(index: dict, exceptions: dict | None,
         if pin is None:
             errors.append(
                 f"exception {entry_id!r} does not match any frozen case id")
-        elif pin.get("status") != "active":
+        elif pin.get("status") != "active" and not (
+                pin.get("status") == "retired" and entry_id in RETIRED_CASE_PINS):
             errors.append(
                 f"exception {entry_id!r} matches a non-active case")
     for entry_id, count in seen.items():
@@ -327,7 +406,7 @@ def validate_rows(rows: list, root: Path, errors: list[str],
     for row in rows:
         rid = row.get("id", "<unknown>")
         status = row.get("status")
-        if status in ("superseded", "legacy-superseded"):
+        if status in INACTIVE_STATUSES:
             continue
         for field in REQUIRED_ACTIVE_FIELDS:
             if field not in row:
@@ -473,7 +552,7 @@ def execute_receipts(root: Path, rows: list, errors: list[str]) -> dict:
     cache: dict[str, dict] = {}
     receipts = {}
     for row in rows:
-        if row.get("status") in ("superseded", "legacy-superseded"):
+        if row.get("status") in INACTIVE_STATUSES:
             continue
         nodeids = locator_nodeids(str(row.get("test_locator") or ""))
         if not nodeids:
@@ -653,7 +732,7 @@ def build_execution_receipt(rows: list, receipts: dict, identity: dict,
     """Bind the existing owner report to the complete frozen input inventory."""
     nodes = []
     for row in rows:
-        if row.get("status") in ("superseded", "legacy-superseded"):
+        if row.get("status") in INACTIVE_STATUSES:
             continue
         result = receipts.get(row.get("id")) or {}
         for node in result.get("nodeids") or []:
@@ -671,6 +750,8 @@ def build_execution_receipt(rows: list, receipts: dict, identity: dict,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", nargs="?", default=".")
+    parser.add_argument("--library-root", type=Path,
+                        help="verify pinned retired-case source bytes against the canonical library")
     parser.add_argument("--index",
                         default="tests/fixtures/incidents/library_case_index.json")
     parser.add_argument("--coverage",
@@ -731,11 +812,19 @@ def main() -> int:
     WINDOWS_NOT_REQUIRED_FROZEN = set(
         index.get("windows_not_required_case_ids") or set())
     errors = validate_coverage(index, coverage)
+    retirement_source_status = "not_checked"
+    if args.library_root is not None:
+        retirement_errors = validate_retirement_sources(args.library_root.resolve())
+        errors.extend(retirement_errors)
+        retirement_source_status = "failed" if retirement_errors else "passed"
     if exceptions is not None:
         check_exception_inventory(index, exceptions, errors)
     rows = coverage.get("cases", []) + coverage.get("legacy", [])
     verdicts = validate_rows(rows, root, errors, exceptions)
-    receipts = execute_receipts(root, rows, errors) if args.execute else None
+    controls = retired_control_rows(rows)
+    for control in controls:
+        resolve_locator(root, control["test_locator"], errors)
+    receipts = execute_receipts(root, rows + controls, errors) if args.execute else None
     expected = (index["case_registry"]["active_case_count"]
                 + index["legacy_source"]["active_case_count"])
     adjudicated = sum(verdicts.values())
@@ -762,10 +851,13 @@ def main() -> int:
                          "legacy": index["legacy_source"],
                          "active_total": expected},
         "adjudicated": adjudicated, "verdicts": verdicts,
-        "superseded_attributed": len(rows) - adjudicated,
+        "superseded_attributed": sum(row.get("status") in {"superseded", "legacy-superseded"} for row in rows),
+        "retired": sorted(row["id"] for row in rows if row.get("status") == "retired"),
+        "retirement_source_status": retirement_source_status,
+        "retained_controls": controls,
         "incomplete_exceptions": sorted(
             {token[len(INCOMPLETE_EXCEPTION_MARKER):]
-             for row in rows
+             for row in rows if row.get("status") not in INACTIVE_STATUSES
              for token in " ".join(str(x) for x in (row.get("missing_evidence") or [])).split()
              if token.startswith(INCOMPLETE_EXCEPTION_MARKER)}),
         "release_gate": {
@@ -775,11 +867,12 @@ def main() -> int:
                     "excluded_incomplete is counted separately and never as a pass",
             "blocking_rows": sorted(
                 row.get("id") for row in rows
-                if row.get("status") not in ("superseded", "legacy-superseded")
+                if row.get("status") not in INACTIVE_STATUSES
                 and row.get("final_verdict") in ("pending", "executed_fail")),
             "excluded_incomplete": sorted(
                 row.get("id") for row in rows
-                if row.get("final_verdict") == "excluded_incomplete"),
+                if row.get("status") not in INACTIVE_STATUSES
+                and row.get("final_verdict") == "excluded_incomplete"),
             "passes": verdicts.get("executed_pass", 0)
                       + verdicts.get("analogue_only", 0),
             "closes_release_gate": (
@@ -804,7 +897,8 @@ def main() -> int:
     gate_failures: list[str] = []
     if args.release_gate:
         active_ids = [row.get("id") for row in rows
-                      if row.get("status") not in ("superseded", "legacy-superseded")]
+                      if row.get("status") not in INACTIVE_STATUSES]
+        active_ids.extend(control["id"] for control in controls)
         gate_failures = release_gate_failures(summary, active_ids)
         summary["release_gate"]["consumer"] = {
             "mode": "release", "passed": not gate_failures,
@@ -819,7 +913,7 @@ def main() -> int:
             Path(args.report).write_text(
                 json.dumps(summary, indent=2, default=str), encoding="utf-8")
     if evidence_helper is not None and not errors and not gate_failures:
-        receipt = build_execution_receipt(rows, receipts or {}, identity,
+        receipt = build_execution_receipt(rows + controls, receipts or {}, identity,
                                           inputs_before, inputs_after,
                                           evidence_helper.file_digest(Path(args.report)))
         args.evidence_receipt.parent.mkdir(parents=True, exist_ok=True)

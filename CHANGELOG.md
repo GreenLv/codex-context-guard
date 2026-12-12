@@ -4,6 +4,25 @@
 
 Versions are listed newest first. See [GitHub Releases](https://github.com/GreenLv/codex-context-guard/releases) for published versions and [local acceptance](docs/LOCAL_ACCEPTANCE.md) for test results and platform limits. The [original detailed changelog](https://github.com/GreenLv/codex-context-guard/blob/1d5a0a0e5ddbefad5ee7fca778793d56b83d4081/CHANGELOG.md) preserves the earlier implementation and validation notes.
 
+## 0.19.0 — Unreleased
+
+### Highlights
+
+- When you ask for an edit to `settings.txt`, reading the original alone can no longer verify that edit. For supported edits, Guard checks the reported change, a later read and the current file before marking the task complete.
+- A fully staged prompt can survive a failed state write. An incomplete record keeps its original text and prevents an uncertain task from being certified.
+- Recovery shares verified prompt reads within one event. Unrelated tools skip the terminal transcript scan. Supported calls can use a complete, stable transcript up to 64 MiB within the scan budget.
+
+### Changes
+
+- Late results from another task cannot certify the new task. Active proofs keep their evidence as the recent history rotates. Equivalent shell command fields are accepted, conflicting fields remain unverified.
+- Handoff exports list tool names and outcomes instead of recent input and output summaries. Credential filtering now covers token and cookie fields.
+- Ordinary tools keep the existing approval flow. A missing observation leaves the task unverified. See [compatibility](docs/COMPATIBILITY.md) for recovery and upgrade limits.
+- Keep 0.18.0 for daily use. Install each test build in a fresh isolated Codex home. Between-turns upgrade to this candidate is unverified. If saving a prompt was interrupted, keep the session with its matching build until recovery finishes. Older versions cannot resume a pending write.
+
+### Validation
+
+The [acceptance record](docs/LOCAL_ACCEPTANCE.md) separates source checks from installed and native results. This candidate is not published.
+
 ## 0.18.0 — 2026-11-15
 
 ### Highlights

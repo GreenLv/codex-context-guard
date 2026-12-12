@@ -65,7 +65,7 @@ except ModuleNotFoundError as exc:
     instruction_text = _instruction_module.instruction_text
     locator_masked_text = _instruction_module.locator_masked_text
 
-PRODUCT_VERSION = "0.18.0"
+PRODUCT_VERSION = "0.19.0"
 SCHEMA_VERSION = 13
 # Schema 9 migrates through the schema-10 work-unit lifecycle and the
 # schema-11 wait-condition upgrade into schema 12; 7/8 stay read-only
@@ -1219,8 +1219,30 @@ ACTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     )),
     ("artifact_work", re.compile(r"\b(?:import|download|configure|configuration)\w*\b|(?:导入|下载|配置|打开页面|处理PDF|PDF\s*阶段)", re.I)),
 )
+# New file-action verbs are admitted only when the original clause has a
+# named local subject and the verb opens a direct request.  This keeps noun
+# phrases, quoted examples and questions about editing out of this fallback.
+_FILE_EDIT_REQUEST_RE = re.compile(
+    r"(?:编辑|更改|改动|改写|删掉|删除)|\b(?:change|alter|update|remove|delete|rewrite)\b",
+    re.IGNORECASE,
+)
+_FILE_EDIT_PREFIX_RE = re.compile(
+    r"\s*(?:(?:请|帮我|麻烦|先|再|please|kindly)\s*)*",
+    re.IGNORECASE,
+)
+_FILE_EDIT_NOUN_SUFFIX_RE = re.compile(r"(?:器|工具|建议|意见|记录|历史)")
+
+
 def action_matches(pattern: re.Pattern[str], text: str) -> list[re.Match[str]]:
     matches = lexical_action_matches(pattern, text)
+    if not matches and pattern is dict(ACTION_PATTERNS)["local_edit"]:
+        candidates = lexical_action_matches(_FILE_EDIT_REQUEST_RE, text)
+        view = instruction_text(text)
+        candidates = [match for match in candidates
+                      if _FILE_EDIT_PREFIX_RE.fullmatch(view[:match.start()])
+                      and not _FILE_EDIT_NOUN_SUFFIX_RE.match(view[match.end():])]
+        if candidates and any(subject.get("kind") == "path" for subject in prompt_subjects(text)):
+            matches = candidates
     if not matches and pattern is dict(ACTION_PATTERNS)["test_verify"]:
         governor = governed_test_action(text)
         if governor is not None:
@@ -1756,10 +1778,28 @@ AGENT_RESULT_FIELDS = {
 # defense in depth, not recognition of arbitrary unknown secrets.
 SENSITIVE_FIELD_KEYS = frozenset({
     "password", "passwd", "pwd", "secret", "secretkey",
+    "token", "sessiontoken", "cookie", "setcookie",
     "apikey", "accesskey", "accesstoken", "refreshtoken", "authtoken",
     "clientsecret", "privatekey", "bearer", "authorization", "credentials",
 })
 SECRET_PATTERNS = (
+    # A cookie header can hold multiple credentials separated by spaces
+    # and semicolons. Preserve following lines and unrelated JSON fields.
+    (
+        re.compile(r"(?i)\b((?:set[_-]?)?cookie[ \t]*[:=][ \t]*)[^\r\n]+"),
+        r"\1[REDACTED]",
+    ),
+    (
+        re.compile(
+            r"(?i)\b((?:set[_-]?)?cookie|(?:session[_-]?)?token)"
+            r"(\\?[\"']?\s*[:=]\s*)(\\?[\"'])([^\r\n]*?)(?:\3|(?=\r?\n|$))"
+        ),
+        r"\1\2\3[REDACTED]\3",
+    ),
+    (
+        re.compile(r"(?i)\b((?:session[_-]?)?token)(\\?[\"']?\s*[:=]\s*)(?![\"'\\\s])[^\s,;}\]]+"),
+        r"\1\2[REDACTED]",
+    ),
     (re.compile(r"\b(sk-[A-Za-z0-9_-]{12,})\b"), "[REDACTED]"),
     (
         re.compile(r"(?i)\b(authorization\s*:\s*)(?:bearer\s+)?[^\s,;]+"),
@@ -1919,9 +1959,11 @@ def sanitize_evidence_value(
         # A tool response often arrives as one JSON-encoded string; redact the
         # structured form before any later serialization escapes its quotes.
         stripped = value.lstrip()
-        if stripped[:1] in {"{", "["} and len(value) <= 65536:
-            with contextlib.suppress(ValueError):
+        if stripped[:1] in {'{', '[', '"'} and len(value) <= 65536:
+            with contextlib.suppress(ValueError, RecursionError):
                 decoded = json.loads(value)
+                if isinstance(decoded, str) and decoded.lstrip().startswith(("{", "[")):
+                    return sanitize_evidence_value(decoded, depth=depth + 1)
                 if isinstance(decoded, (dict, list)):
                     return json.dumps(
                         sanitize_evidence_value(decoded, depth=depth + 1),
@@ -1941,7 +1983,7 @@ def sanitize_evidence_value(
             and BASE64_TEXT_RE.fullmatch(compact)
         ):
             return binary_placeholder(value)
-        return value
+        return redact_text(value)
     if isinstance(value, dict):
         result: dict[str, Any] = {}
         items = list(value.items())
@@ -4038,10 +4080,12 @@ def _shell_command(tool_input: Any) -> str | None:
     if isinstance(tool_input, str):
         return tool_input
     if isinstance(tool_input, dict):
-        for key in ("cmd", "command"):
-            value = tool_input.get(key)
-            if isinstance(value, str):
-                return value
+        commands = [tool_input[key] for key in ("cmd", "command")
+                    if key in tool_input]
+        if (not commands or any(not isinstance(value, str) for value in commands)
+                or any(value != commands[0] for value in commands[1:])):
+            return None
+        return commands[0]
     return None
 
 
@@ -9663,6 +9707,68 @@ def _reject_casefold_sibling(session_dir: Path) -> None:
             )
 
 
+def _prompt_catalog_names_match(session_dir: Path, state: dict[str, Any]) -> bool:
+    """Compare committed prompt identities with the on-disk journal names.
+
+    This catches an immutable record published before the corresponding
+    state transaction, even after a later tool result advances the event
+    watermark. It performs names-only work; individual source bytes still
+    require their existing anchored integrity checks at consumption.
+    """
+    try:
+        expected = set()
+        for row in state.get("prompts", []):
+            if not isinstance(row, dict):
+                return False
+            prompt_id = str(row.get("id") or "")
+            file = row.get("file")
+            if not re.fullmatch(r"P\d{4,}", prompt_id) or file != f"prompts/{prompt_id}.json":
+                return False
+            expected.add(f"{prompt_id}.json")
+        if len(expected) != len(state.get("prompts", [])):
+            return False
+        directory = session_dir / "prompts"
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            return not expected
+        if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            return False
+        with os.scandir(directory) as entries:
+            actual = {entry.name for entry in entries
+                      if entry.name.startswith("P") and entry.name.endswith(".json")}
+        return actual == expected
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _mark_incomplete_prompt_catalog(state: dict[str, Any], session_dir: Path) -> None:
+    """Keep committed business state but refuse certification of its scope.
+
+    Prompt files can lead state after a crash. Preserve the old state rather
+    than replaying it into a different work unit, and reserve all durable
+    prompt sequence numbers before accepting any subsequent input.
+    """
+    try:
+        records = prompt_records_from_disk(session_dir)
+        sequences = [record.get("core_event_seq") for record in records]
+        maximum = max((seq for seq in sequences if type(seq) is int), default=0)
+        state["core_event_sequence"] = max(int(state.get("core_event_sequence") or 0), maximum)
+    except (OSError, StateIntegrityError, TypeError, ValueError):
+        state["integrity"] = {
+            "status": "failed", "issue": "immutable prompt catalog unreadable",
+            "recovered_at": None, "backup_file": None,
+        }
+        return
+    prior = state.get("integrity")
+    state["integrity"] = {
+        "status": "failed",
+        "issue": "immutable prompt catalog differs from committed state",
+        "recovered_at": None,
+        "backup_file": prior.get("backup_file") if isinstance(prior, dict) else None,
+    }
+
+
 def load_state(session_dir: Path, payload: dict[str, Any]) -> dict[str, Any]:
     state_path = session_dir / "state.json"
     if not state_path.exists():
@@ -9687,19 +9793,39 @@ def load_state(session_dir: Path, payload: dict[str, Any]) -> dict[str, Any]:
                 raise StateIntegrityError("private state root must be an object")
             validate_state_integrity(loaded)
             state = migrate_state(loaded, payload)
-            if not _root_control_decomposition_valid(state, session_dir):
-                raise StateIntegrityError("private root control decomposition changed")
             integrity = state.get("integrity")
-            if isinstance(integrity, dict) and integrity.get("status") == "failed":
+            prior_issue = str(integrity.get("issue") or "") if isinstance(integrity, dict) else ""
+            if (isinstance(integrity, dict) and integrity.get("status") == "failed"
+                    and not prior_issue.startswith("immutable prompt catalog")):
+                # Preserve the established repair path for an earlier failed
+                # reconstruction. A newly detected catalog discrepancy keeps
+                # its original committed state instead of replaying it.
                 state = rebuild_state_from_prompts(
-                    session_dir,
-                    payload,
-                    issue=(
-                        "retrying prior private-state recovery failure: "
-                        + bounded(integrity.get("issue"), 800)
-                    ),
+                    session_dir, payload,
+                    issue="retrying prior private-state recovery failure: " + bounded(prior_issue, 800),
                     backup_file=integrity.get("backup_file"),
                 )
+            integrity = state.get("integrity")
+            issue = str(integrity.get("issue") or "") if isinstance(integrity, dict) else ""
+            reconstructed_failure = (isinstance(integrity, dict)
+                                     and integrity.get("status") == "failed"
+                                     and not issue.startswith("immutable prompt catalog"))
+            if not reconstructed_failure:
+                event = str(payload.get("hook_event_name") or payload.get("event") or "")
+                # Ordinary tool-result collection has no completion authority.
+                # Check before intake, recovery, Stop, release, and read-side
+                # state commands; controls already require a source scan.
+                audit_catalog = (event != "PostToolUse" or bool(state.get("root_controls"))
+                                 or issue.startswith("immutable prompt catalog"))
+                catalog_ok = not audit_catalog or _prompt_catalog_names_match(session_dir, state)
+                if not catalog_ok:
+                    _mark_incomplete_prompt_catalog(state, session_dir)
+                elif issue.startswith("immutable prompt catalog"):
+                    # Names alone cannot prove that authority, waits and
+                    # completed evidence survived a manual catalog repair.
+                    pass
+                elif not _root_control_decomposition_valid(state, session_dir):
+                    raise StateIntegrityError("private root control decomposition changed")
         except (
             OSError,
             UnicodeError,
@@ -12512,6 +12638,9 @@ def _current_action_basis(
                                 *WINDOWS_DRIVE_PATH_RE.findall(source),
                                 *RELATIVE_FILE_RE.findall(source)):
                     generic_edit = generic_edit.replace(locator, "", 1)
+                # A sentence-final stop is punctuation, not a second edit
+                # condition. Keep interior punctuation and all source bytes.
+                generic_edit = generic_edit.rstrip().removesuffix(".").rstrip()
                 simple_edit = bool(re.fullmatch(
                     r"\s*(?:(?:请|帮我|先|再|完成|只)\s*)*(?:修改|编辑|更新|修复|修正|修好|实现)"
                     r"\s*[^,，;；。.!?？]{0,55}?(?:\s*(?:并|然后)\s*核对(?:文件)?内容)?\s*"
@@ -12521,6 +12650,14 @@ def _current_action_basis(
                     r"\s*[^,，;；。!?？]{0,70}?(?:\s+and\s+verify\s+the\s+changed\s+file)?\s*",
                     generic_edit, re.I,
                 )) or (_direct_anaphoric_edit(source) and requested_postimage is not None)
+                # Only a bare named-file request gains the generic positive
+                # route. A requested particular edit still needs a supported
+                # postimage rather than accepting any change to the file.
+                simple_edit = simple_edit or bool(re.fullmatch(
+                    r"\s*(?:(?:请|帮我|麻烦|先|再)\s*)*(?:更改|改动|改写)\s*"
+                    r"|\s*(?:please\s+|kindly\s+)?(?:change|alter|rewrite)\s*",
+                    generic_edit, re.I,
+                ))
                 constrained_edit = bool(re.search(
                     r"改为|替换为|写入|不得覆盖|no[- ]overwrite|replace\s+with",
                     source, re.I,
@@ -12605,6 +12742,9 @@ def _current_action_basis(
                     and obs.get("outcome") == "success"
                     and obs.get("unit") == item.get("work_unit_id")
                     and obs.get("prompt_id") in roots
+                    and _proof_evidence_current(
+                        state, item, evidence,
+                        allow_earlier=category in {"local_commit", "remote_push"})
                     and type(evidence.get("core_call_seq")) is int
                     and type(root_record.get("core_event_seq")) is int
                     and evidence["core_call_seq"] > root_record["core_event_seq"]
@@ -13354,6 +13494,24 @@ def current_core_projections(
                 copied = copy.deepcopy(action)
                 copied["readiness_fact_ids"] = [suffix + fid for fid in copied["readiness_fact_ids"]]
                 combined["actions"].append(copied)
+            if pair_kind == {"local_edit", "test_verify"}:
+                edit_basis = next(b for b in paired if b["action"] == "local_edit")
+                test_basis = next(b for b in paired if b["action"] == "test_verify")
+                edits = [fact for fact in edit_basis["core_snapshot"]["facts"]
+                         if fact.get("requirement_id") == edit_basis["requirement_id"]
+                         and fact.get("kind") == "action_event"
+                         and fact.get("predicate") == "edit_applied"
+                         and fact.get("outcome") == "success"
+                         and type(fact.get("seq")) is int]
+                if edits:
+                    latest_edit = max(fact["seq"] for fact in edits)
+                    combined["facts"] = [
+                        fact for fact in combined["facts"]
+                        if not (fact.get("requirement_id") == test_basis["requirement_id"]
+                                and fact.get("kind") == "action_event"
+                                and fact.get("predicate") in {"test_passed", "test_run_completed"}
+                                and type(fact.get("seq")) is int
+                                and fact["seq"] <= latest_edit)]
             if not combined["conditions"] and not other["conditions"]:
                 source_id = combined["requirements"][0]["source"]["source_id"]
                 root = next((source for source in combined["sources"] if source["id"] == source_id), None)
@@ -13583,13 +13741,22 @@ def current_core_projections(
             aggregate = project_core(combined)
         except (ValueError, KeyError, TypeError):
             continue
+        # A result from a prior work unit can arrive after this root. Its
+        # source cannot be forged into the current unit's core facts, but an
+        # exact forbidden-target crossing still leaves the constraint unknown.
+        # A proven violation from the current unit retains priority.
+        constraint_state = aggregate["predicates"].get(forbidden_req["id"])
+        if (constraint_state == "constraint_active"
+                and len(crossing_candidates) > len(crossing_events)):
+            constraint_state = "constraint_unresolved"
         rows.append(dict(requirement_id=req["id"], unit=basis["unit"],
                          as_of=aggregate["as_of"], predicate="edit_with_prohibition",
                          predicate_state=aggregate["predicates"].get(req["id"]),
-                         constraint_state=aggregate["predicates"].get(forbidden_req["id"]),
-                         certifiable=bool(aggregate["certifiable"]),
+                         constraint_state=constraint_state,
+                         certifiable=(constraint_state == "constraint_active"
+                                      and bool(aggregate["certifiable"])),
                          violating_host_event_ids=[str(e["id"]) for e in violating_events],
-                         crossing_host_event_ids=[str(e["id"]) for e in crossing_events],
+                         crossing_host_event_ids=[str(e["id"]) for e in crossing_candidates],
                          unattributed_host_event_ids=[str(e["id"]) for e in unattributed_mutations + uncertain_origin_events],
                          unknown_coverage_count=len(aggregate["unknown_coverage"]),
                          coverage_error_count=len(aggregate["coverage_errors"])))
@@ -14108,6 +14275,12 @@ def retire_verified_ordinary_core_result(
                     and type(observation.get("terminal_exit_code")) is int
                     and observation["terminal_exit_code"] > 0):
                 return False
+    if row["predicate"] == "edit_readback_and_report":
+        # The later report cannot turn an earlier read into current state if
+        # the file changed after that read and before this Stop.
+        readback = by_evidence[evidence_ids[1]].get("core_observation")
+        if not _observed_readback_still_current(readback):
+            return False
     # An adopted/enforced proof remains a separate gate. Ordinary readback
     # proof may be deterministically derived from its own registered Host
     # input, but an unmatched visual, scope, or explicit proof cannot be
@@ -14874,6 +15047,7 @@ def append_prompt(
     actor_id: str | None = None,
     locator_base: str | None = None,
     turn_id: str | None = None,
+    preexisting_resume_turn: bool = False,
 ) -> dict[str, Any]:
     sequences = [
         int(match.group(1))
@@ -14899,6 +15073,8 @@ def append_prompt(
     }
     if turn_id:
         record["turn_id"] = turn_id
+    if preexisting_resume_turn:
+        record["preexisting_resume_turn"] = True
     if locator_base is not None:
         record["locator_base"] = locator_base
         record["locator_flavor"] = "windows" if WINDOWS_ABSOLUTE_PATH_RE.match(locator_base) else "posix"
@@ -14928,6 +15104,8 @@ def append_prompt(
     }
     if turn_id:
         metadata["turn_id"] = turn_id
+    if preexisting_resume_turn:
+        metadata["preexisting_resume_turn"] = True
     state["prompts"].append(metadata)
     journal = state.setdefault("prompt_journal", {"version": 1, "entries": []})
     entries = journal.setdefault("entries", []) if isinstance(journal, dict) else []
@@ -16873,6 +17051,8 @@ def replay_prompt_record(
     }
     if isinstance(record.get("turn_id"), str) and record["turn_id"]:
         metadata["turn_id"] = record["turn_id"]
+    if record.get("preexisting_resume_turn") is True:
+        metadata["preexisting_resume_turn"] = True
     state["prompts"].append(metadata)
     if isinstance(record.get("core_event_seq"), int):
         state["core_event_sequence"] = max(
@@ -16996,6 +17176,28 @@ def trim_evidence(state: dict[str, Any]) -> None:
         for evidence_id in item.get("evidence", [])
         if isinstance(evidence_id, str)
     }
+    # Pending proof records already depend on evidence before checkpointing.
+    # Keep all extant references. Superseded requirements can be reclaimed
+    # once no surviving proof refers to their observations.
+    live_items = {str(item.get("id")) for collection in ("requirements", "acceptance_items")
+                  for item in state.get(collection, []) if isinstance(item, dict)
+                  and item.get("status") != "superseded"}
+    referenced.update(eid for proof in state.get("proofs", [])
+                      if isinstance(proof, dict) and proof.get("item_id") in live_items
+                      for eid in proof.get("evidence_ids", []) if isinstance(eid, str))
+    attempt = state.get("completion_attempt")
+    control = attempt.get("staged_control") if isinstance(attempt, dict) else None
+    staged = control.get("checkpoint") if isinstance(control, dict) else None
+    for checkpoint in (staged, state.get("completion_checkpoint")):
+        if not isinstance(checkpoint, dict):
+            continue
+        for key in ("requirements", "acceptance"):
+            assignments = checkpoint.get(key)
+            if isinstance(assignments, dict):
+                referenced.update(
+                    eid for assignment in assignments.values() if isinstance(assignment, dict)
+                    for eid in assignment.get("evidence", []) if isinstance(eid, str)
+                )
     recent_unreferenced = [
         item
         for item in state["evidence"]
@@ -17242,9 +17444,7 @@ def read_input_subject_ids(tool_name: str, tool_input: Any) -> list[str]:
     binding.
     """
     if tool_is_shell_execution(tool_name):
-        if not isinstance(tool_input, dict):
-            return []
-        command = tool_input.get("command")
+        command = _shell_command(tool_input)
         if not isinstance(command, str) or not command:
             return []
         return _read_command_subject_ids(command)
@@ -17492,6 +17692,7 @@ def read_prompt_record(session_dir: Path, metadata: dict[str, Any]) -> dict[str,
         or digest != metadata.get("sha256")
         or value.get("core_event_seq") != metadata.get("core_event_seq")
         or value.get("turn_id") != metadata.get("turn_id")
+        or value.get("preexisting_resume_turn") != metadata.get("preexisting_resume_turn")
         or (
             value.get("record_sha256") is not None
             and value.get("record_sha256") != prompt_record_hash(value)
@@ -17685,8 +17886,11 @@ def _pack_recovery_sections(sections: list[str], limit: int, current: set[str]) 
 
 
 def recovery_packet(session_dir: Path, state: dict[str, Any], *, char_limit: int = RECOVERY_CHAR_LIMIT) -> str:
-    projection = current_scope_projection(state)
-    feedback = current_feedback_view(state, session_dir)
+    evaluation = EvaluationContext(state, session_dir)
+    projection = evaluation.scope()
+    feedback = current_feedback_view(state, session_dir, evaluation)
+    records = evaluation.prompt_records()
+    requirement_ids = {row["id"] for row in state["requirements"]}
     feedback_items = {row["id"]: row for row in feedback["items"]}
     current = projection["current_item_ids"]
     groups = (
@@ -17706,9 +17910,8 @@ def recovery_packet(session_dir: Path, state: dict[str, Any], *, char_limit: int
         for item in items:
             display_item = dict(item)
             display_text = str(item.get("text", ""))
-            metadata = next((p for p in state.get("prompts", []) if p["id"] == item.get("prompt_id")), None)
-            record = read_prompt_record(session_dir, metadata) if metadata else None
-            if record is not None and item in state["requirements"]:
+            record = records.get(item.get("prompt_id"))
+            if record is not None and item["id"] in requirement_ids:
                 full_text = record["text"]
                 span = item.get("execution_source_span") or item.get("information_source_span")
                 if span:
@@ -17807,7 +18010,10 @@ def recovery_packet(session_dir: Path, state: dict[str, Any], *, char_limit: int
         ))
     sections.append("## Out-of-scope history (bounded note)\n" + f"- {counts['historical']} isolated-historical, {counts['superseded']} superseded, {counts['completed']} completed, {counts['answered']} answer-delivered items are not current obligations. Explicit checkpoint-status --full retains the audit view.")
     sections.append(RECOVERY_COMPLETION_RULE)
-    return _pack_recovery_sections([redact_text(section) for section in sections], char_limit, current)
+    packet = _pack_recovery_sections([redact_text(section) for section in sections], char_limit, current)
+    if not evaluation.verify_consumed_sources():
+        raise StateIntegrityError("prompt changed while assembling recovery")
+    return packet
 
 
 def write_recovery(session_dir: Path, state: dict[str, Any], trigger: str, *, char_limit: int = RECOVERY_CHAR_LIMIT) -> str:
@@ -18009,6 +18215,102 @@ def visual_fact_id(asset_id: str, text: str) -> str:
     return f"F-{asset_id}-{sha256_text(text)[:16]}"
 
 
+class _ProofIndex:
+    """One immutable read pass only. Never retained across proof mutations."""
+
+    def __init__(self, state: dict[str, Any]) -> None:
+        self.prompts = {str(p.get("id")): p for p in state.get("prompts", [])
+                        if isinstance(p, dict)}
+        self.units: dict[str, set[Any]] = {}
+        self.records = {e.get("id"): e for e in state.get("evidence", [])
+                        if isinstance(e, dict)}
+        self.by_item: dict[str, list[dict[str, Any]]] = {}
+        for row in state.get("requirements", []):
+            if isinstance(row, dict):
+                self.units.setdefault(str(row.get("prompt_id")), set()).add(row.get("work_unit_id"))
+        for proof in state.get("proofs", []):
+            if isinstance(proof, dict):
+                self.by_item.setdefault(str(proof.get("item_id")), []).append(proof)
+
+
+def _proof_evidence_current(
+    state: dict[str, Any], item: dict[str, Any], evidence: dict[str, Any],
+    *, allow_earlier: bool = False, index: _ProofIndex | None = None,
+) -> bool:
+    """Check source ordering and work-unit scope without using result arrival as call time.
+
+    Records with explicit attribution are current only when the unique
+    originating root belongs to the item's unit and is not older than the
+    item's root. Existing closed legacy items retain their historical
+    boundary. A new certification requires a source-bound turn.
+    """
+    if evidence.get("origin") == "subagent":
+        actor = evidence.get("actor_id")
+        agents = [a for a in state.get("agents", []) if isinstance(a, dict)
+                  and isinstance(actor, str) and actor and a.get("agent_id") == actor]
+        if len(agents) != 1:
+            return False
+        keys = "acceptance_ids" if str(item.get("id") or "").startswith("A") else "requirement_ids"
+        if item.get("id") not in agents[0].get(keys, []):
+            return False
+    prompts = index.prompts if index is not None else {str(p.get("id")): p for p in state.get("prompts", [])
+               if isinstance(p, dict)}
+    root = prompts.get(str(item.get("prompt_id")))
+    if not isinstance(root, dict):
+        # Legacy standalone projections can omit the entire prompt catalog;
+        # current session state always has it and cannot infer an origin.
+        return "prompts" not in state and "core_origin_prompt_id" not in evidence
+    origin = evidence.get("core_origin_prompt_id")
+    if "core_origin_prompt_id" not in evidence:
+        observed = evidence.get("core_observation")
+        turn = observed.get("turn") if isinstance(observed, dict) else None
+        if isinstance(turn, str) and turn:
+            root_ids = {str(row.get("prompt_id")) for row in state.get("requirements", [])
+                        if isinstance(row, dict)}
+            matching = [p for p in prompts.values()
+                        if p.get("id") in root_ids and p.get("turn_id") == turn]
+            if len(matching) == 1:
+                origin = matching[0].get("id")
+            elif len(matching) > 1:
+                return False
+    if isinstance(origin, str) and origin:
+        source = prompts.get(origin)
+        if not isinstance(source, dict):
+            return False
+        source_seq, root_seq = source.get("core_event_seq"), root.get("core_event_seq")
+        if (type(source_seq) is not int or type(root_seq) is not int
+                or (not allow_earlier and source_seq < root_seq)):
+            return False
+        units = index.units.get(origin, set()) if index is not None else {row.get("work_unit_id") for row in state.get("requirements", [])
+                 if isinstance(row, dict) and row.get("prompt_id") == origin}
+        return item.get("work_unit_id") in units
+    if "core_origin_prompt_id" in evidence:
+        return False  # New evidence explicitly recorded an unknown origin.
+    # Timestamp-only legacy events cannot establish when a tool call began.
+    # Keep an already closed historical item as-is, but do not create a new
+    # certification from that incomplete provenance.
+    before = evidence.get("created_at")
+    started = root.get("created_at")
+    return (item.get("status") == "pass"
+            and not (isinstance(before, str) and isinstance(started, str)
+                     and before < started))
+
+
+def _proof_references_live(
+    state: dict[str, Any], item: dict[str, Any], proof: dict[str, Any],
+    *, index: _ProofIndex | None = None,
+) -> bool:
+    evidence_ids = proof.get("evidence_ids")
+    if not isinstance(evidence_ids, list) or not evidence_ids:
+        return False
+    records = index.records if index is not None else {entry.get("id"): entry for entry in state.get("evidence", [])
+               if isinstance(entry, dict)}
+    return all(isinstance(eid, str) and isinstance(records.get(eid), dict)
+               and records[eid].get("outcome") == "success"
+               and _proof_evidence_current(state, item, records[eid], index=index)
+               for eid in evidence_ids)
+
+
 def normalize_proof_manifest(state: dict[str, Any], data: Any) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("proof manifest must be an object")
@@ -18048,14 +18350,6 @@ def normalize_proof_manifest(state: dict[str, Any], data: Any) -> dict[str, Any]
     ):
         raise ValueError("evidence_ids must be a non-empty E#### list")
     evidence_by_id = {item["id"]: item for item in state.get("evidence", [])}
-    prompt_created_at = next(
-        (
-            prompt.get("created_at")
-            for prompt in state.get("prompts", [])
-            if prompt.get("id") == item.get("prompt_id")
-        ),
-        None,
-    )
     for evidence_id in evidence_ids:
         evidence = evidence_by_id.get(evidence_id)
         if evidence is None or evidence.get("outcome") != "success":
@@ -18069,12 +18363,8 @@ def normalize_proof_manifest(state: dict[str, Any], data: Any) -> dict[str, Any]
                 f"evidence {evidence_id} was read under adapter manifest "
                 f"{stamped!r}, not {ADAPTER_MANIFEST_VERSION!r}"
             )
-        if (
-            isinstance(prompt_created_at, str)
-            and isinstance(evidence.get("created_at"), str)
-            and evidence["created_at"] < prompt_created_at
-        ):
-            raise ValueError(f"proof evidence {evidence_id} predates {item_id}")
+        if not _proof_evidence_current(state, item, evidence):
+            raise ValueError(f"proof evidence {evidence_id} has unknown or stale source for {item_id}")
     evidence_capability_set = {
         capability
         for evidence_id in evidence_ids
@@ -18201,6 +18491,7 @@ def normalize_proof_manifest(state: dict[str, Any], data: Any) -> dict[str, Any]
             fact["id"]
             for proof in state.get("proofs", [])
             if proof.get("item_id") == item_id
+            and _proof_references_live(state, item, proof)
             for fact in proof.get("visual_facts", [])
             if isinstance(fact, dict) and isinstance(fact.get("id"), str)
         }
@@ -18286,7 +18577,18 @@ def validate_proof_request(
 
 
 def fulfilled_obligation_ids(state: dict[str, Any], item_id: str) -> set[str]:
-    proofs = [proof for proof in state.get("proofs", []) if proof.get("item_id") == item_id]
+    return _fulfilled_for_item(state, proof_item(state, item_id))
+
+
+def _fulfilled_for_item(
+    state: dict[str, Any], item: dict[str, Any], index: _ProofIndex | None = None,
+) -> set[str]:
+    item_id = item["id"]
+    candidates = (index.by_item.get(item_id, []) if index is not None
+                  else state.get("proofs", []))
+    proofs = [proof for proof in candidates
+              if proof.get("item_id") == item_id
+              and _proof_references_live(state, item, proof, index=index)]
     fact_ids = {
         fact["id"]
         for proof in proofs
@@ -18294,7 +18596,6 @@ def fulfilled_obligation_ids(state: dict[str, Any], item_id: str) -> set[str]:
         if isinstance(fact, dict) and isinstance(fact.get("id"), str)
     }
     fulfilled: set[str] = set()
-    item = proof_item(state, item_id)
     for obligation in item.get("verification_contract", {}).get("obligations", []):
         obligation_id = obligation.get("id")
         candidates = [proof for proof in proofs if proof.get("obligation_id") == obligation_id]
@@ -18311,6 +18612,7 @@ def fulfilled_obligation_ids(state: dict[str, Any], item_id: str) -> set[str]:
 
 def unresolved_proof_obligations(state: dict[str, Any]) -> dict[str, list[str]]:
     unresolved: dict[str, list[str]] = {}
+    index = _ProofIndex(state)
     for collection in ("requirements", "acceptance_items"):
         for item in state.get(collection, []):
             contract = item.get("verification_contract")
@@ -18318,7 +18620,7 @@ def unresolved_proof_obligations(state: dict[str, Any]) -> dict[str, list[str]]:
                 continue
             if contract.get("mode") != "enforced":
                 continue
-            fulfilled = fulfilled_obligation_ids(state, item["id"])
+            fulfilled = _fulfilled_for_item(state, item, index)
             missing = [
                 str(obligation.get("id"))
                 for obligation in contract.get("obligations", [])
@@ -18333,26 +18635,13 @@ def _proof_capable_evidence(
     state: dict[str, Any], item: dict[str, Any], capability: str
 ) -> list[dict[str, Any]]:
     """Successful, item-current evidence carrying one capability, in ledger order."""
-    prompt_created_at = next(
-        (
-            prompt.get("created_at")
-            for prompt in state.get("prompts", [])
-            if prompt.get("id") == item.get("prompt_id")
-        ),
-        None,
-    )
     eligible: list[dict[str, Any]] = []
     for evidence in state.get("evidence", []):
         if evidence.get("outcome") != "success":
             continue
         if capability not in evidence.get("capabilities", []):
             continue
-        if (
-            isinstance(prompt_created_at, str)
-            and isinstance(evidence.get("created_at"), str)
-            and evidence["created_at"] < prompt_created_at
-        ):
-            # Evidence predating the item's prompt is stale for this item.
+        if not _proof_evidence_current(state, item, evidence):
             continue
         eligible.append(evidence)
     return eligible
@@ -19297,6 +19586,7 @@ def validate_checkpoint_request(
             append_normalized_proof(state, normalized)
         checkpoint = private_checkpoint(state, requirements, acceptance)
         issues = checkpoint_issues(state, checkpoint)
+        issues.extend(checkpoint_edit_effect_issues(state, checkpoint, session_dir))
         del state["proofs"][proof_mark:]
         state["proof_sequence"] = sequence_mark
         if issues:
@@ -19434,6 +19724,7 @@ def stage_private_checkpoint(
                 append_normalized_proof(state, normalized)
             checkpoint = private_checkpoint(state, requirements, acceptance)
             issues = checkpoint_issues(state, checkpoint)
+            issues.extend(checkpoint_edit_effect_issues(state, checkpoint, session_dir))
             if issues:
                 raise ValueError("; ".join(issues))
             control = checkpoint_control(checkpoint)
@@ -19547,10 +19838,124 @@ def record_prompt_replay(
     state["prompt_replays"] = ledger[-PROMPT_REPLAY_LEDGER_LIMIT:]
 
 
+_PROMPT_TRANSACTION_FILENAME = "prompt-transaction.json"
+
+
+def _save_prompt_transaction(session_dir: Path, state: dict[str, Any], base_hash: Any) -> None:
+    """Stage the full derived prompt transaction before publishing state.
+
+    The extra private file has the same protections and retention as state.
+    An interrupted earlier prompt cannot be replaced by a fresh snapshot.
+    """
+    if state.get("integrity", {}).get("status") == "failed":
+        save_state(session_dir, state)
+        return
+    import copy
+
+    snapshot = copy.deepcopy(state)
+    snapshot["open_items"] = open_item_ids(snapshot)
+    snapshot["session"]["updated_at"] = utc_now()
+    snapshot["content_hash"] = state_content_hash(snapshot)
+    transaction = {
+        "schema": "prompt-transaction/v1", "base_hash": base_hash or None,
+        "state": snapshot,
+    }
+    transaction_path = session_dir / _PROMPT_TRANSACTION_FILENAME
+    if transaction_path.exists() or transaction_path.is_symlink():
+        raise StateIntegrityError("pending prompt transaction already exists")
+    atomic_write_json(transaction_path, transaction)
+    save_state(session_dir, state)
+    transaction_path.unlink()
+
+
+def _read_prompt_transaction(path: Path) -> Any:
+    """Read one bounded, regular, unlinked transaction object."""
+    before_path = path.lstat()
+    if (not stat.S_ISREG(before_path.st_mode) or before_path.st_nlink != 1
+            or getattr(before_path, "st_file_attributes", 0) & 0x400):
+        raise StateIntegrityError("pending prompt transaction is not a regular object")
+    descriptor = _open_committed_state(path)
+    with os.fdopen(descriptor, "rb") as handle:
+        before = os.fstat(handle.fileno())
+        raw = handle.read(READ_ONLY_STATE_MAX_BYTES + 1)
+        after = os.fstat(handle.fileno())
+    after_path = path.lstat()
+    if (len(raw) > READ_ONLY_STATE_MAX_BYTES or len(raw) != before.st_size
+            or _committed_stat_identity(before_path) != _committed_stat_identity(before)
+            or _committed_stat_identity(after_path) != _committed_stat_identity(before)
+            or _committed_stat_identity(after) != _committed_stat_identity(before)
+            or after_path.st_nlink != 1):
+        raise StateIntegrityError("pending prompt transaction changed during read")
+    return json.loads(raw.decode("utf-8"))
+
+
+def _resume_prompt_transaction(session_dir: Path, payload: dict[str, Any]) -> None:
+    """Finish a fully recorded prompt transaction under the lifecycle lock."""
+    transaction_path = session_dir / _PROMPT_TRANSACTION_FILENAME
+    if not transaction_path.exists() and not transaction_path.is_symlink():
+        return
+    if transaction_path.is_symlink() or not transaction_path.is_file():
+        raise StateIntegrityError("pending prompt transaction is unreadable")
+    try:
+        transaction = _read_prompt_transaction(transaction_path)
+        if (not isinstance(transaction, dict)
+                or set(transaction) != {"schema", "base_hash", "state"}
+                or transaction["schema"] != "prompt-transaction/v1"
+                or not isinstance(transaction["state"], dict)):
+            raise StateIntegrityError("pending prompt transaction is invalid")
+        staged = transaction["state"]
+        validate_state_integrity(staged)
+        if (staged.get("session", {}).get("id") != payload.get("session_id")
+                or staged.get("integrity", {}).get("status") not in {"ok", "recovered_from_prompts"}
+                or not _prompt_catalog_names_match(session_dir, staged)
+                or not _read_only_prompt_dependencies_valid(session_dir, staged)
+                or not _root_control_decomposition_valid(staged, session_dir)):
+            raise StateIntegrityError("pending prompt transaction sources do not validate")
+        state_path = session_dir / "state.json"
+        if state_path.exists():
+            current = read_json(state_path)
+            if not isinstance(current, dict):
+                raise StateIntegrityError("committed state is invalid")
+            validate_state_integrity(current)
+            current_prompts = current.get("prompts", [])
+            staged_prompts = staged.get("prompts", [])
+            if (current.get("session", {}).get("id") != payload.get("session_id")
+                    or not isinstance(current_prompts, list)
+                    or not isinstance(staged_prompts, list)):
+                raise StateIntegrityError("prompt transaction session mismatch")
+            if current_prompts == staged_prompts:
+                # A crash after state publication left a harmless pending file
+                # only if every committed business field matches the stage.
+                import copy
+                current_view = copy.deepcopy(current)
+                staged_view = copy.deepcopy(staged)
+                for view in (current_view, staged_view):
+                    view.pop("content_hash", None)
+                    view.get("session", {}).pop("updated_at", None)
+                if (current_view != staged_view
+                        or not _read_only_prompt_dependencies_valid(session_dir, current)):
+                    raise StateIntegrityError("published prompt transaction differs from stage")
+                transaction_path.unlink()
+                return
+            if (transaction["base_hash"] != current.get("content_hash")
+                    or len(staged_prompts) != len(current_prompts) + 1
+                    or staged_prompts[:-1] != current_prompts):
+                raise StateIntegrityError("pending prompt transaction is not a unique successor")
+        elif transaction["base_hash"] is not None or len(staged.get("prompts", [])) != 1:
+            raise StateIntegrityError("pending prompt transaction has no committed base")
+        save_state(session_dir, staged)
+        transaction_path.unlink()
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        raise StateIntegrityError("pending prompt transaction cannot be recovered") from exc
+
+
 def handle_user_prompt(
     session_dir: Path, state: dict[str, Any], payload: dict[str, Any]
 ) -> dict[str, Any]:
     text = prompt_text(payload)
+    if state.get("integrity", {}).get("issue") == "immutable prompt catalog unreadable":
+        raise StateIntegrityError("private prompt catalog cannot be reconciled")
+    prompt_base_hash = state.get("content_hash")
     origin, authority, actor_id = classify_prompt_origin(state, payload, text)
     turn_id = (
         str(payload["turn_id"])
@@ -19576,6 +19981,13 @@ def handle_user_prompt(
             locator_base = str(Path(supplied_cwd).resolve(strict=True))
         except (OSError, RuntimeError):
             pass
+    previous_attempt = state.get("completion_attempt")
+    preexisting_resume_turn = (
+        origin == "human" and bool(turn_id)
+        and isinstance(previous_attempt, dict)
+        and previous_attempt.get("session_resume_turn") is True
+        and previous_attempt.get("turn_id") == turn_id
+    )
     prompt = append_prompt(
         session_dir,
         state,
@@ -19586,12 +19998,13 @@ def handle_user_prompt(
         actor_id=actor_id,
         locator_base=locator_base,
         turn_id=turn_id,
+        preexisting_resume_turn=preexisting_resume_turn,
     )
     asset_ids = discover_assets(
         state, payload, prompt_id=prompt["id"], source="hook_payload"
     )
     if origin == "subagent_delegation":
-        save_state(session_dir, state)
+        _save_prompt_transaction(session_dir, state, prompt_base_hash)
         return {}
     action, argument = control_action(text)
     context: str | None = None
@@ -19640,7 +20053,9 @@ def handle_user_prompt(
     elif action == "rollover":
         export_requested = False
     if not is_control_prompt(text):
-        state["continuation_attempts"] = 0
+        if not turn_id or not any(
+                row.get("turn_id") == turn_id for row in state["prompts"][:-1]):
+            state["continuation_attempts"] = 0
         work_unit_id = append_work_unit(state, prompt, text, session_dir=session_dir)
         if origin == "human":
             append_prompt_unit_binding(session_dir, prompt, work_unit_id)
@@ -19763,7 +20178,7 @@ def handle_user_prompt(
         turn_id, token = begin_completion_attempt(state, payload, prompt["id"])
         private_context = completion_command_context(state, turn_id, token)
         context = f"{context}\n\n{private_context}" if context else private_context
-    save_state(session_dir, state)
+    _save_prompt_transaction(session_dir, state, prompt_base_hash)
     if export_requested:
         require_usable_state(state)
         path = export_handoff(session_dir, state, argument)
@@ -19927,7 +20342,9 @@ def tool_outcome_details(payload: dict[str, Any]) -> tuple[str, str]:
     return "unknown", "unstructured_text"
 
 
-HOST_TRANSCRIPT_LIMIT = 32 * 1024 * 1024
+HOST_TRANSCRIPT_LIMIT = 64 * 1024 * 1024
+HOST_TRANSCRIPT_ROW_LIMIT = 32 * 1024 * 1024
+HOST_TRANSCRIPT_SCAN_SECONDS = 2.0
 HOST_TRANSCRIPT_LINE_LIMIT = 1024 * 1024
 
 # F03 bounded unrelated-record isolation. Only an ``event_msg`` record can
@@ -19984,7 +20401,7 @@ def _host_strict_json_loads(text: str) -> Any:
                       parse_constant=_host_json_reject_constant)
 
 
-def _host_json_outer_members(text: str) -> dict[str, Any] | None:
+def _host_json_outer_members(text: str, *, deadline: float | None = None) -> dict[str, Any] | None:
     """Validate ``text`` as exactly one JSON object and return its decoded
     outer members, or None.
 
@@ -20009,7 +20426,13 @@ def _host_json_outer_members(text: str) -> dict[str, Any] | None:
     # expect: "key_or_end" | "key" | "colon" | "value" | "value_or_end" | "sep"
     expect = "value"
     pending_key: str | None = None
+    next_budget_check = 0
     while True:
+        # A single unrelated row can contain millions of tiny array items.
+        if deadline is not None and i >= next_budget_check:
+            if time.monotonic() >= deadline:
+                return None
+            next_budget_check = i + 4096
         i = _JSON_WS_RE.match(text, i).end()
         if not stack and expect == "sep":
             # The top-level object closed: only whitespace may follow.
@@ -20112,7 +20535,7 @@ def _host_json_outer_members(text: str) -> dict[str, Any] | None:
                 return None
 
 
-def _oversized_host_record_skippable(line: bytes) -> bool:
+def _oversized_host_record_skippable(line: bytes, *, deadline: float | None = None) -> bool:
     """True only when a complete strict parse proves the oversized row's
     single outer ``type`` member is a never-candidate string.
 
@@ -20125,7 +20548,7 @@ def _oversized_host_record_skippable(line: bytes) -> bool:
         text = line.decode("utf-8")
     except UnicodeDecodeError:
         return False
-    members = _host_json_outer_members(text)
+    members = _host_json_outer_members(text, deadline=deadline)
     if members is None:
         return False
     value = members.get("type")
@@ -20149,6 +20572,24 @@ def _host_transcript_items(state: dict[str, Any], payload: dict[str, Any]) -> li
             or not isinstance(raw_path, str)
             or raw_path != session.get("transcript_path")):
         return []
+    call_id = payload.get("tool_use_id")
+    turn_id = payload.get("turn_id")
+    if not isinstance(call_id, str) or not call_id or not isinstance(turn_id, str) or not turn_id:
+        return []
+    deadline = time.monotonic() + HOST_TRANSCRIPT_SCAN_SECONDS
+    matches = []
+    root_ids = {str(row.get("prompt_id")) for row in state.get("requirements", [])
+                if isinstance(row, dict)}
+    turn_roots = [p for p in state.get("prompts", []) if isinstance(p, dict)
+                  and p.get("id") in root_ids and p.get("turn_id") == turn_id]
+    track_order = (len(turn_roots) > 1 or any(
+        root.get("preexisting_resume_turn") is True for root in turn_roots))
+    root_hashes: dict[str, list[str]] = {}
+    for prompt in turn_roots:
+        root_hashes.setdefault(str(prompt.get("sha256") or ""), []).append(str(prompt["id"]))
+    user_messages: dict[str, list[int]] = {str(prompt["id"]): [] for prompt in turn_roots}
+    started = []
+    position = 0
     root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().absolute() / "sessions"
     path = Path(raw_path).expanduser()
     if not path.is_absolute() or ".." in path.parts:
@@ -20165,67 +20606,105 @@ def _host_transcript_items(state: dict[str, Any], payload: dict[str, Any]) -> li
             if current.is_symlink():
                 return []
         path_before = path.lstat()
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        if not stat.S_ISREG(path_before.st_mode) or path_before.st_nlink != 1:
+            return []
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         descriptor = os.open(path, flags)
         with os.fdopen(descriptor, "rb") as handle:
             before = os.fstat(handle.fileno())
             if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
                     or before.st_size > HOST_TRANSCRIPT_LIMIT):
                 return []
-            raw = handle.read(HOST_TRANSCRIPT_LIMIT + 1)
+            # Stream the entire fixed snapshot. Never trust a tail match or
+            # carry an index across calls. Include one lookahead byte to
+            # distinguish a truncated row from a concurrent append.
+            consumed = 0
+            while consumed < before.st_size:
+                if time.monotonic() >= deadline:
+                    return []
+                line = handle.readline(min(before.st_size - consumed, HOST_TRANSCRIPT_ROW_LIMIT) + 1)
+                first = consumed == 0
+                consumed += len(line)
+                if (consumed > before.st_size or len(line) > HOST_TRANSCRIPT_ROW_LIMIT
+                        or not line.endswith(b"\n")):
+                    return []
+                if len(line) > HOST_TRANSCRIPT_LINE_LIMIT:
+                    if not first and _oversized_host_record_skippable(line, deadline=deadline):
+                        continue
+                    return []
+                record = _host_strict_json_loads(line.decode("utf-8"))
+                position += 1
+                if first:
+                    if (not isinstance(record, dict) or record.get("type") != "session_meta"
+                            or not isinstance(record.get("payload"), dict)
+                            or record["payload"].get("id") != session_id
+                            or record["payload"].get("session_id") != session_id):
+                        return []
+                    continue
+                if not isinstance(record, dict) or record.get("type") != "event_msg":
+                    continue
+                event = record.get("payload")
+                if not isinstance(event, dict):
+                    continue
+                item = event.get("item")
+                if track_order and isinstance(item, dict):
+                    same_turn = (event.get("thread_id") == session_id
+                                 and event.get("turn_id") == turn_id
+                                 and not event.get("agent_id") and not item.get("agent_id"))
+                    if (item.get("id") == call_id and event.get("type") == "item_started"
+                            and len(started) < 2):
+                        started.append((position, item.get("type"), same_turn))
+                    if event.get("type") == "item_completed" and item.get("type") == "UserMessage":
+                        content = item.get("content")
+                        if (same_turn and isinstance(item.get("id"), str) and item["id"]
+                                and isinstance(content, list) and len(content) == 1
+                                and isinstance(content[0], dict)
+                                and content[0].get("type") == "text"
+                                and isinstance(content[0].get("text"), str)
+                                and set(content[0]) <= {"type", "text", "text_elements"}
+                                and content[0].get("text_elements", []) == []):
+                            candidates = root_hashes.get(sha256_text(content[0]["text"]), [])
+                            # Repeated root text cannot distinguish two user
+                            # messages without an independent identity edge.
+                            if len(candidates) == 1:
+                                occurrences = user_messages[candidates[0]]
+                                if len(occurrences) < 2:
+                                    occurrences.append(position)
+                if event.get("type") != "item_completed":
+                    continue
+                if isinstance(item, dict) and item.get("id") == call_id:
+                    if matches:
+                        return []
+                    matches.append({"event": event, "item": item, "_position": position})
             after = os.fstat(handle.fileno())
         path_after = path.lstat()
-        if (len(raw) != before.st_size or after.st_size != before.st_size
-                or after.st_mtime_ns != before.st_mtime_ns
-                or (path_before.st_dev, path_before.st_ino) != (before.st_dev, before.st_ino)
-                or (path_after.st_dev, path_after.st_ino) != (before.st_dev, before.st_ino)
-                or len(raw) > HOST_TRANSCRIPT_LIMIT or not raw.endswith(b"\n")):
+        if time.monotonic() >= deadline or any(
+                _committed_stat_identity(info) != _committed_stat_identity(before)
+                or info.st_nlink != 1 for info in (path_before, after, path_after)):
             return []
-        lines = raw.splitlines(keepends=True)
-        if not lines:
-            return []
-        records: list[dict[str, Any] | None] = []
-        for line in lines:
-            if len(line) > HOST_TRANSCRIPT_LINE_LIMIT:
-                # F03: an unrelated oversized row stays out of the snapshot,
-                # but only when a closed parse proves it can never carry the
-                # terminal candidate. Anything else keeps the snapshot
-                # unavailable instead of silently shrinking the evidence.
-                if _oversized_host_record_skippable(line):
-                    records.append(None)
-                    continue
-                return []
-            try:
-                records.append(_host_strict_json_loads(line.decode("utf-8")))
-            except (UnicodeError, ValueError, RecursionError):
-                return []
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return []
-    first = records[0]
-    if (not isinstance(first, dict) or first.get("type") != "session_meta"
-            or not isinstance(first.get("payload"), dict)
-            or first["payload"].get("id") != session_id
-            or first["payload"].get("session_id") != session_id):
-        return []
-    call_id = payload.get("tool_use_id")
-    turn_id = payload.get("turn_id")
-    if not isinstance(call_id, str) or not call_id or not isinstance(turn_id, str) or not turn_id:
-        return []
-    matches = []
-    for record in records[1:]:
-        if record is None or not isinstance(record, dict) or record.get("type") != "event_msg":
-            continue
-        event = record.get("payload")
-        if not isinstance(event, dict) or event.get("type") != "item_completed":
-            continue
-        item = event.get("item")
-        if isinstance(item, dict) and item.get("id") == call_id:
-            matches.append({"event": event, "item": item})
     if len(matches) != 1:
         return []
     event = matches[0]["event"]
     if event.get("thread_id") != session_id or event.get("turn_id") != turn_id:
         return []
+    if track_order:
+        origin = None
+        if (len(started) == 1 and started[0][2]
+                and started[0][1] == matches[0]["item"].get("type")
+                and started[0][0] < matches[0]["_position"]
+                and all(len(user_messages[str(prompt["id"])]) == 1 for prompt in turn_roots)):
+            ordered = sorted(turn_roots, key=lambda prompt: prompt.get("core_event_seq", -1))
+            positions = [user_messages[str(prompt["id"])][0] for prompt in ordered]
+            if (all(type(prompt.get("core_event_seq")) is int for prompt in ordered)
+                    and all(left < right for left, right in zip(positions, positions[1:]))):
+                prior = [prompt for prompt in ordered
+                         if user_messages[str(prompt["id"])][0] < started[0][0]]
+                if prior:
+                    origin = str(prior[-1]["id"])
+        matches[0]["origin_order_required"] = True
+        matches[0]["ordered_origin_prompt_id"] = origin
     return matches
 
 
@@ -20312,6 +20791,69 @@ def _patch_change_lines(text: str) -> list[str] | None:
         else:
             return None
     return result
+
+
+def _host_diff_postimage_matches(diff: str, post_bytes: bytes) -> bool:
+    """Check every unified-diff postimage hunk at its declared line position.
+
+    The Host's completed FileChange authenticates the change description. A
+    later independent disk sample cannot be treated as the result of that
+    change unless its changed lines and context agree with the Host diff.
+    This intentionally leaves unusual or unverifiable diff formats unknown.
+    """
+    try:
+        post_text = post_bytes.decode("utf-8", errors="strict")
+        # Treat CRLF as a line ending, not a changed character. Exact-byte
+        # requests are still checked against the independently read digest.
+        post_ends_lf = post_text.endswith("\n")
+        post_lines = [line.removesuffix("\r") for line in
+                      (post_text[:-1] if post_ends_lf else post_text).split("\n")]
+    except UnicodeDecodeError:
+        return False
+    lines = [line.removesuffix("\r") for line in diff.split("\n")]
+    if lines and lines[-1] == "":
+        lines.pop()
+    header = re.compile(
+        r"^@@ -([0-9]{1,10})(?:,([0-9]{1,10}))? \+([0-9]{1,10})(?:,([0-9]{1,10}))? @@(?: .*)?$"
+    )
+    index = 0
+    saw_hunk = False
+    last_new_end = 0
+    while index < len(lines):
+        line = lines[index]
+        if line.startswith(("--- ", "+++ ")) and not saw_hunk:
+            index += 1
+            continue
+        match = header.fullmatch(line)
+        if match is None:
+            return False
+        old_count = int(match.group(2) or "1")
+        new_start = int(match.group(3))
+        new_count = int(match.group(4) or "1")
+        if new_count == 0 or new_start < 1 or new_start - 1 < last_new_end:
+            return False
+        index += 1
+        old_seen = 0
+        expected: list[str] = []
+        while index < len(lines) and not lines[index].startswith("@@ "):
+            row = lines[index]
+            if not row or row[0] not in " +-":
+                return False
+            if row[0] in " -":
+                old_seen += 1
+            if row[0] in " +":
+                expected.append(row[1:])
+            index += 1
+        if old_seen != old_count or len(expected) != new_count:
+            return False
+        start = new_start - 1
+        end = start + new_count
+        if (end > len(post_lines) or post_lines[start:end] != expected
+                or (new_count and end == len(post_lines) and not post_ends_lf)):
+            return False
+        last_new_end = end
+        saw_hunk = True
+    return saw_hunk
 
 
 def _host_parsed_display_matches(command: str, display: Any, shell: str) -> bool:
@@ -20403,7 +20945,9 @@ def host_terminal_result(state: dict[str, Any], payload: dict[str, Any]) -> dict
             return None
         return {"type": "command", "outcome": "success" if code == 0 else "failed",
                 "basis": "host_transcript_exit_code", "exit_code": code,
-                "stdout": stdout, "shell": shell}
+                "stdout": stdout, "shell": shell,
+                "origin_order_required": matches[0].get("origin_order_required", False),
+                "ordered_origin_prompt_id": matches[0].get("ordered_origin_prompt_id")}
     if item.get("type") == "FileChange" and re.sub(r"[^a-z0-9]+", "_", tool_name.lower()).strip("_") in {"apply_patch", "functions_apply_patch", "tools_apply_patch"}:
         patch = (tool_input.get("command", tool_input.get("patch"))
                  if isinstance(tool_input, dict) else tool_input)
@@ -20447,7 +20991,8 @@ def host_terminal_result(state: dict[str, Any], payload: dict[str, Any]) -> dict
                         or len(host_diff.encode("utf-8")) > HOST_TRANSCRIPT_LINE_LIMIT
                         or _patch_change_lines(host_diff) != _patch_change_lines(
                             "\n".join(patch.splitlines()[2:-1]))
-                        or post_bytes is None):
+                        or post_bytes is None
+                        or not _host_diff_postimage_matches(host_diff, post_bytes)):
                     return None
                 changed_lines = _patch_change_lines(host_diff)
                 if (changed_lines is None or
@@ -20465,6 +21010,8 @@ def host_terminal_result(state: dict[str, Any], payload: dict[str, Any]) -> dict
         return {"type": "file_change", "outcome": "success" if status == "completed" else "failed",
                 "basis": "host_transcript_file_change", "target": str(target),
                 "kind": kind, "patch": patch,
+                "origin_order_required": matches[0].get("origin_order_required", False),
+                "ordered_origin_prompt_id": matches[0].get("ordered_origin_prompt_id"),
                 "post_content_sha256": post_content_sha256 if status == "completed" else None}
     return None
 
@@ -20873,14 +21420,31 @@ def core_host_origin_prompt(state: dict[str, Any], payload: dict[str, Any]) -> s
     turn = payload.get("turn_id")
     if not isinstance(turn, str) or not turn:
         return None
-    active = state.get("work_state", {}).get("active_work_unit_id")
     root_ids = {str(row.get("prompt_id")) for row in state.get("requirements", [])
-                if isinstance(row, dict) and row.get("work_unit_id") == active}
+                if isinstance(row, dict)}
     matching = [row for row in state.get("prompts", [])
                 if isinstance(row, dict) and row.get("id") in root_ids
                 and row.get("turn_id") == turn
                 and type(row.get("core_event_seq")) is int]
-    return str(matching[0]["id"]) if len(matching) == 1 else None
+    if len(matching) == 1:
+        return str(matching[0]["id"])
+    if matching:
+        return None
+    # A compact/resume may start a new host turn without a new root prompt.
+    # SessionStart binds its completion attempt to that turn. The binding is
+    # replaced on later root input, so an old turn cannot borrow a new unit.
+    attempt = state.get("completion_attempt")
+    if not isinstance(attempt, dict) or attempt.get("turn_id") != turn:
+        return None
+    active = state.get("work_state", {}).get("active_work_unit_id")
+    active_ids = {str(row.get("prompt_id")) for row in state.get("requirements", [])
+                  if isinstance(row, dict) and row.get("work_unit_id") == active}
+    active_roots = [p for p in state.get("prompts", []) if isinstance(p, dict)
+                    and p.get("id") in active_ids and p.get("origin", "human") == "human"
+                    and type(p.get("core_event_seq")) is int]
+    if not active_roots:
+        return None
+    return str(max(active_roots, key=lambda p: p["core_event_seq"])["id"])
 
 
 def core_patch_observation(
@@ -21391,6 +21955,8 @@ def parse_stage_request_from_tool(
                 append_normalized_proof(state, normalized)
             checkpoint = private_checkpoint(state, requirements, acceptance)
             issues = checkpoint_issues(state, checkpoint)
+            issues.extend(checkpoint_edit_effect_issues(
+                state, checkpoint, writable_session_dir(expected_root, session_id)))
         finally:
             del state["proofs"][proof_mark:]
             state["proof_sequence"] = sequence_mark
@@ -21448,15 +22014,17 @@ def handle_post_tool(
             for ticket in execution.get("action_tickets", []))
         if isinstance(execution, dict) else False
     )
+    tool_name = str(payload.get("tool_name") or "")
     if (isinstance(payload.get("tool_response"), str)
             and (state.get("mode", {}).get("active") or in_flight)
+            and (tool_is_shell_execution(tool_name)
+                 or re.sub(r"[^a-z0-9]+", "_", tool_name.lower()).strip("_")
+                 in {"apply_patch", "functions_apply_patch", "tools_apply_patch"})
             and not private_control_command_intent(payload)):
         host_terminal = host_terminal_result(state, payload)
         if host_terminal is not None:
             outcome, outcome_basis = host_terminal["outcome"], host_terminal["basis"]
-        elif (tool_is_shell_execution(str(payload.get("tool_name") or ""))
-              or re.sub(r"[^a-z0-9]+", "_", str(payload.get("tool_name") or "").lower()).strip("_")
-              in {"apply_patch", "functions_apply_patch", "tools_apply_patch"}):
+        else:
             # A textual marker, even on PostToolUse, is not a process exit or
             # FileChange receipt.  Preserve the result as unstructured.
             outcome, outcome_basis = "unknown", "host_terminal_unavailable"
@@ -21619,13 +22187,24 @@ def handle_post_tool(
                 "exit_code": host_terminal["exit_code"],
                 "output": host_terminal["stdout"],
             }
+        # Persist attribution for every tool surface, even when no typed core
+        # observation exists. Explicit None is a current unknown, while absent
+        # keys identify legacy records written before source attribution.
+        origin_prompt_id = core_host_origin_prompt(state, payload)
+        origin_prompt = next((p for p in state.get("prompts", [])
+                              if isinstance(p, dict) and p.get("id") == origin_prompt_id), None)
+        if isinstance(host_terminal, dict) and host_terminal.get("origin_order_required"):
+            origin_prompt_id = host_terminal.get("ordered_origin_prompt_id")
+        elif isinstance(origin_prompt, dict) and origin_prompt.get("preexisting_resume_turn") is True:
+            # No usable Host order source. A result after this prompt does
+            # not prove that its call began after the prompt.
+            origin_prompt_id = None
+        evidence["core_origin_prompt_id"] = origin_prompt_id
         core_fact = (core_shell_observation(state, core_payload, outcome, outcome_basis, host_terminal)
                      or core_patch_observation(state, payload, outcome, outcome_basis, host_terminal)
                      or core_git_observation(state, core_payload, outcome, outcome_basis))
         if core_fact is not None:
-            origin_prompt_id = core_host_origin_prompt(state, payload)
             if origin_prompt_id is not None:
-                evidence["core_origin_prompt_id"] = origin_prompt_id
                 core_fact["prompt_id"] = origin_prompt_id
             evidence["core_observation"] = core_fact
             # PowerShell ReadAllText is a read adapter only after this same
@@ -21697,6 +22276,16 @@ def handle_session_start(
     if fallback_turn_id is None:
         fallback_turn_id = f"{source}-{len(state['prompts'])}"
     turn_id, token = begin_completion_attempt(state, payload, fallback_turn_id)
+    # Only a continuation of a pre-existing active business unit can have an
+    # in-flight result from before a later prompt in this turn. A startup
+    # with no business requirement keeps the ordinary first-prompt path.
+    active_unit = state.get("work_state", {}).get("active_work_unit_id")
+    if active_unit and any(
+        isinstance(item, dict) and item.get("work_unit_id") == active_unit
+        and item.get("status") not in TERMINAL_ITEM_STATUSES
+        for item in state.get("requirements", [])
+    ):
+        state["completion_attempt"]["session_resume_turn"] = True
     save_state(session_dir, state)
     private_context = completion_command_context(state, turn_id, token)
     packet = write_recovery(session_dir, state, f"SessionStart:{source}",
@@ -21872,6 +22461,118 @@ def obligation_binding_diagnostic(
     return ";".join(parts)
 
 
+def _edit_readback_still_current(
+    state: dict[str, Any], basis: dict[str, Any],
+) -> bool:
+    """Compare the decisive readback against a fresh, stable file snapshot."""
+    facts = basis.get("core_snapshot", {}).get("facts", [])
+    matching = [fact for fact in facts if isinstance(fact, dict)
+                and fact.get("requirement_id") == basis.get("requirement_id")
+                and fact.get("kind") == "state_outcome"
+                and fact.get("predicate") == "state_matches"
+                and type(fact.get("seq")) is int]
+    if not matching:
+        return False
+    latest = max(matching, key=lambda fact: fact["seq"])
+    if latest.get("outcome") != "success":
+        return False
+    source = latest.get("source_id")
+    if not isinstance(source, str) or not source.startswith("result:"):
+        return False
+    evidence = next((row for row in state.get("evidence", [])
+                     if isinstance(row, dict) and row.get("id") == source[7:]), None)
+    observed = evidence.get("core_observation") if isinstance(evidence, dict) else None
+    return _observed_readback_still_current(observed)
+
+
+def _observed_readback_still_current(observed: Any) -> bool:
+    if (not isinstance(observed, dict) or observed.get("kind") != "state_readback"
+            or observed.get("predicate") != "content_hash"
+            or observed.get("outcome") != "success"
+            or not isinstance(observed.get("content_sha256"), str)):
+        return False
+    target = observed.get("canonical_target") or observed.get("target")
+    if (not isinstance(target, str)
+            or not (Path(target).is_absolute() or WINDOWS_ABSOLUTE_PATH_RE.match(target))):
+        return False
+    current = _stable_host_file_bytes(Path(target))
+    return current is not None and hmac.compare_digest(
+        hashlib.sha256(current).hexdigest(), observed["content_sha256"])
+
+
+def checkpoint_edit_effect_issues(
+    state: dict[str, Any], checkpoint: dict[str, Any], session_dir: Path,
+    *, context: "EvaluationContext | None" = None,
+) -> list[str]:
+    """Do not equate an artifact readback proof with an edit effect.
+
+    Pending enforced edit items need the same current, source-bound edit and
+    readback predicate as the ordinary core. Existing passed items retain
+    their previous completion and legacy contracts keep their existing route.
+    """
+    scoped, ancestors = checkpoint_scope_item_ids(state)
+    issues = []
+    for collection, key in (("requirements", "requirements"),
+                            ("acceptance_items", "acceptance")):
+        values = checkpoint.get(key, {})
+        if not isinstance(values, dict):
+            continue
+        for item in state.get(collection, []):
+            if not isinstance(item, dict) or item.get("id") not in scoped | ancestors:
+                continue
+            if item.get("status") in TERMINAL_ITEM_STATUSES:
+                continue
+            contract = item.get("verification_contract")
+            if not isinstance(contract, dict) or contract.get("mode") != "enforced":
+                continue
+            operation = contract.get("clause_operation")
+            if operation == "unspecified":
+                # A mixed review/edit clause is persisted as unspecified.
+                # Derive the edit requirement from the original root, rather
+                # than treating every unspecified operation as an edit.
+                metadata = next((row for row in state.get("prompts", [])
+                                 if isinstance(row, dict) and row.get("id") == item.get("prompt_id")), None)
+                record = (context.prompt_records().get(item.get("prompt_id"))
+                          if context is not None else
+                          read_prompt_record(session_dir, metadata) if metadata is not None else None)
+                if not isinstance(record, dict):
+                    issues.append(f"{item['id']} has no verified requirement source")
+                    continue
+                source = str(record.get("text") or "")
+                span = item.get("execution_source_span") or item.get("information_source_span")
+                if isinstance(span, list) and len(span) == 2:
+                    try:
+                        source = source.encode("utf-8")[span[0]:span[1]].decode("utf-8")
+                    except (UnicodeError, TypeError, ValueError):
+                        issues.append(f"{item['id']} has no verified requirement source")
+                        continue
+                if _information_delivery_item(item):
+                    continue
+                clauses = _semantic_clause_metadata(source)["clauses"]
+                ambiguous_edit = any(
+                    clause.get("operation") in {"ambiguous", "local_edit"}
+                    and _action_clause_time_state(str(clause.get("clause") or ""), "local_edit") == "current"
+                    for clause in clauses
+                )
+                if not ambiguous_edit:
+                    continue
+            elif operation != "local_edit":
+                continue
+            proposed = values.get(item["id"])
+            if not isinstance(proposed, dict) or proposed.get("status") != "pass":
+                continue
+            basis = _current_action_basis(
+                state, "local_edit", "", session_dir,
+                include_satisfied=True, include_unready=True,
+                allowed_item_ids={item["id"]}, _context=context,
+            )
+            if (basis is None or basis.get("predicate_state") != "satisfied"
+                    or not basis.get("core_projection", {}).get("certifiable")
+                    or not _edit_readback_still_current(state, basis)):
+                issues.append(f"{item['id']} has no verified current edit result")
+    return issues
+
+
 def checkpoint_issues(
     state: dict[str, Any], checkpoint: dict[str, Any]
 ) -> list[str]:
@@ -21943,6 +22644,10 @@ def checkpoint_issues(
                     issues.append(
                         f"{item_id} references unknown evidence {evidence_id}"
                     )
+                elif item.get("status") != "pass" and not _proof_evidence_current(state, item, evidence):
+                    issues.append(
+                        f"{item_id} references evidence with unknown or stale source {evidence_id}"
+                    )
                 elif evidence.get("outcome") != "success" and not (
                     item.get("completion_basis", {}).get("predicate") == "test_and_report"
                     and evidence_id in item["completion_basis"].get("host_evidence_ids", [])
@@ -21974,6 +22679,7 @@ def checkpoint_issues(
                     evidence_id
                     for proof in state.get("proofs", [])
                     if proof.get("item_id") == item_id
+                    and _proof_references_live(state, item, proof)
                     for evidence_id in proof.get("evidence_ids", [])
                     if proof.get("obligation_id")
                     in {
@@ -22085,9 +22791,6 @@ def _scoped_obligation_states(
         for item in state.get("evidence", [])
         if isinstance(item, dict) and isinstance(item.get("id"), str)
     ]
-    successful_ids = [
-        item["id"] for item in evidence if item.get("outcome") == "success"
-    ]
     for collection in ("requirements", "acceptance_items"):
         for item in state.get(collection, []):
             if not isinstance(item, dict) or item["id"] not in scoped_ids:
@@ -22097,9 +22800,13 @@ def _scoped_obligation_states(
             contract = item.get("verification_contract")
             if not isinstance(contract, dict) or contract.get("mode") != "enforced":
                 continue
+            eligible = [entry for entry in evidence
+                        if _proof_evidence_current(state, item, entry)]
+            successful_ids = [entry["id"] for entry in eligible
+                              if entry.get("outcome") == "success"]
             projection = {
                 "item": {"id": item["id"], "verification_contract": contract},
-                "evidence": evidence,
+                "evidence": eligible,
             }
             for obligation in contract.get("obligations", []):
                 if not isinstance(obligation, dict) or not obligation.get("id"):
@@ -22149,6 +22856,7 @@ def _auto_complete_checkpoint(
                     str(evidence_id)
                     for proof in state.get("proofs", [])
                     if proof.get("item_id") == item["id"]
+                    and _proof_references_live(state, item, proof)
                     for evidence_id in proof.get("evidence_ids", [])
                 }
             )
@@ -22373,7 +23081,7 @@ def handle_stop(
         state["core_event_sequence"] = int(state.get("core_event_sequence") or 0) + 1
         return record
 
-    def _commit_integrity_failure() -> dict[str, Any]:
+    def _commit_integrity_failure(*, target_changed: bool = False) -> dict[str, Any]:
         # Final-boundary failure: roll every in-place business write (applied
         # checkpoints, closed units, staged proofs, delivery records,
         # ordinary retirements, correction accounting) back to the event
@@ -22385,12 +23093,21 @@ def handle_stop(
         decision["outcome"] = "fail_closed_integrity"
         decision["decision_source"] = "integrity"
         decision.setdefault("reason_codes", []).append(
-            "consumed_source_changed_before_commit")
+            "edit_target_changed_before_commit" if target_changed
+            else "consumed_source_changed_before_commit")
         envelope = stop3_mod.stop_decision_event(
             str(state.get("session", {}).get("id") or ""), turn_id, decision)
         decision["event_type"] = str(envelope.event_type)
         append_decision_log(state, decision, turn_id)
         save_state(session_dir, state)
+        if target_changed:
+            return {
+                "continue": False,
+                "stopReason": (
+                    "Context Guard could not verify completion because an "
+                    "edited file changed before the decision was committed."
+                ),
+            }
         return {
             "continue": False,
             "stopReason": (
@@ -22403,6 +23120,8 @@ def handle_stop(
             ),
         }
 
+    committing_checkpoint: dict[str, Any] | None = None
+
     def finish(result: dict[str, Any], *reason_codes: str) -> dict[str, Any]:
         evaluation.new_phase("finish")
         codes = list(decision.get("reason_codes", []))
@@ -22414,6 +23133,7 @@ def handle_stop(
         # the turn to end; blocked candidates and integrity stops keep the
         # reply un-delivered (plan section 4.5).
         if result == {} and decision.get("decision_source") != "integrity":
+            retired_edit_readback: Any = None
             try:
                 delivered_record = record_delivery()
                 if delivered_record is not None:
@@ -22429,6 +23149,12 @@ def handle_stop(
                                 state, exact_edit, delivered_record):
                             decision.setdefault("reason_codes", []).append(
                                 "ordinary_core_result_verified")
+                            readback_id = exact_edit["host_evidence_ids"][1]
+                            retired_edit_readback = next(
+                                (item.get("core_observation") for item in state.get("evidence", [])
+                                 if isinstance(item, dict) and item.get("id") == readback_id),
+                                None,
+                            )
                             evaluation.new_phase("ordinary_result_retired")
                     current_test = delivered_current_test_projection(
                         state, session_dir, delivered_record, text)
@@ -22447,6 +23173,12 @@ def handle_stop(
             # this event reaches the disk.
             if not evaluation.verify_consumed_sources():
                 return _commit_integrity_failure()
+            if ((committing_checkpoint is not None
+                 and checkpoint_edit_effect_issues(
+                     entry_snapshot, committing_checkpoint, session_dir))
+                    or (retired_edit_readback is not None
+                        and not _observed_readback_still_current(retired_edit_readback))):
+                return _commit_integrity_failure(target_changed=True)
         # Protocol envelope consumption: the heavy path routes its terminal
         # decision through the model-agnostic protocol layer.
         envelope = stop3_mod.stop_decision_event(
@@ -22600,6 +23332,8 @@ def handle_stop(
     # current unit. It is no longer required on the ordinary path.
     if checkpoint is not None:
         checkpoint_problems = checkpoint_issues(state, checkpoint)
+        checkpoint_problems.extend(checkpoint_edit_effect_issues(
+            state, checkpoint, session_dir, context=evaluation))
         if checkpoint_problems:
             return visible_correction(
                 "the private completion checkpoint does not validate",
@@ -22607,6 +23341,7 @@ def handle_stop(
                 "checkpoint_validation_failed",
                 "wrong_whole_completion",
             )
+        committing_checkpoint = checkpoint
         apply_checkpoint(state, checkpoint, turn_id)
         state["continuation_attempts"] = 0
         evaluation.new_phase("checkpoint_applied")
@@ -22749,7 +23484,10 @@ def handle_stop(
             auto_checkpoint = _auto_complete_checkpoint(state, scoped_ids)
             if auto_checkpoint is not None:
                 problems = checkpoint_issues(state, auto_checkpoint)
+                problems.extend(checkpoint_edit_effect_issues(
+                    state, auto_checkpoint, session_dir, context=evaluation))
                 if not problems:
+                    committing_checkpoint = auto_checkpoint
                     apply_checkpoint(state, auto_checkpoint, turn_id)
                     state["continuation_attempts"] = 0
                     evaluation.new_phase("auto_checkpoint_applied")
@@ -23473,7 +24211,7 @@ def export_handoff(
     if state["evidence"]:
         for item in state["evidence"][-12:]:
             lines.append(
-                f"- {item['id']} [{item['outcome']}]: {redact_text(bounded(item['summary'], 700))}"
+                f"- {item['id']} [{item['outcome']}]: {bounded(item.get('tool', 'unknown-tool'), 120)}"
             )
     else:
         lines.append("- None")
@@ -24250,7 +24988,7 @@ _RETENTION_STATE_READ_LIMIT = 8 * 1024 * 1024
 _RETENTION_MAINTENANCE_DEFAULT_BUDGET_SECONDS = 20.0
 _RETENTION_PROTECTED_REASONS = (
     "boundary", "not_directory", "linked_object", "missing_state",
-    "state_unreadable", "state_too_large", "unsupported_schema",
+    "state_unreadable", "state_too_large", "unsupported_schema", "prompt_catalog_incomplete",
     "session_id_missing", "no_end_time", "not_expired", "unfinished_work",
     "active_wait", "partial_marker", "legacy_namespace", "busy_lock",
     "identity_changed", "policy_mismatch", "manifest_mismatch",
@@ -25893,6 +26631,14 @@ def _retention_state_facts(candidate: Path) -> tuple[dict[str, Any] | None, str]
     try:
         validate_state_integrity(state)
     except (StateIntegrityError, TypeError, ValueError):
+        return None, "state_unreadable"
+    # An ended state may predate an interrupted prompt transaction. A state
+    # hash alone cannot authorize retention while a real source is untracked.
+    if (candidate / _PROMPT_TRANSACTION_FILENAME).exists() or (candidate / _PROMPT_TRANSACTION_FILENAME).is_symlink():
+        return None, "prompt_catalog_incomplete"
+    if not _prompt_catalog_names_match(candidate, state):
+        return None, "prompt_catalog_incomplete"
+    if state.get("integrity", {}).get("status") == "failed":
         return None, "state_unreadable"
     return state, ""
 
@@ -28362,6 +29108,11 @@ def dispatch(
                     raw_state = json.load(handle)
                 validate_state_integrity(raw_state)
                 require_usable_state(raw_state)
+                release_session_dir = session_dir_for(payload)
+                stage = release_session_dir / _PROMPT_TRANSACTION_FILENAME
+                if (stage.exists() or stage.is_symlink()
+                        or not _prompt_catalog_names_match(release_session_dir, raw_state)):
+                    raise StateIntegrityError("private prompt catalog is incomplete")
                 if effective_action_profile(raw_state) != "release":
                     raise StateIntegrityError("release posture and private state disagree")
             except (OSError, ValueError, TypeError, StateIntegrityError):
@@ -28398,6 +29149,7 @@ def dispatch(
             session_end_start + SESSION_END_HOST_BUDGET_SECONDS
             - SESSION_END_CLEANUP_RESERVE_SECONDS - time.monotonic()))
     with session_lock(session_dir, timeout=lock_timeout):
+        _resume_prompt_transaction(session_dir, payload)
         state = load_state(session_dir, payload)
         refresh_locator_scope_contracts(state, session_dir)
         if event != "SessionEnd":
@@ -28567,7 +29319,13 @@ def command_hook(*, budget_started_at: Any = _SESSION_END_BUDGET_UNSET) -> int:
     except AttributeError:
         raw = sys.stdin.read().encode("utf-8", errors="strict")
     try:
-        payload = json.loads(raw.decode("utf-8"))
+        # The in-process router parsed this exact buffer before delegation.
+        # Standalone, malformed and subprocess routes still decode stdin.
+        cached = getattr(sys.stdin, "_cg_decoded", None)
+        if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == raw:
+            payload = cached[1]
+        else:
+            payload = json.loads(raw.decode("utf-8"))
     except UnicodeDecodeError:
         console_write(
             json.dumps(
@@ -29622,6 +30380,12 @@ def main(*, budget_started_at: Any = _SESSION_END_BUDGET_UNSET) -> int:
     if sys.version_info < (3, 10):
         print(f"Python 3.10+ required, got {sys.version.split()[0]}")
         return 2
+    # Canonical one-event invocations never use the administrative CLI.
+    # Preserve argparse validation for every other argument vector.
+    if sys.argv[1:] == ["hook"]:
+        if budget_started_at is not _SESSION_END_BUDGET_UNSET:
+            return command_hook(budget_started_at=budget_started_at)
+        return command_hook()
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("hook", help="Read one Codex hook payload from stdin")

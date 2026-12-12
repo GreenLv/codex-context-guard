@@ -147,8 +147,9 @@ def _derive(receipt: dict, report: dict, root: Path, environment_id: str,
     sys.path.insert(0, str(root / "scripts"))
     import check_incident_coverage as incident  # noqa: PLC0415
     coverage = _read_json(root / "tests/fixtures/incidents/historical_case_coverage.json")
-    rows = [row for row in coverage["cases"] + coverage["legacy"]
-            if row.get("status") not in ("superseded", "legacy-superseded")]
+    all_rows = coverage["cases"] + coverage["legacy"]
+    rows = [row for row in all_rows if row.get("status") not in incident.INACTIVE_STATUSES]
+    rows.extend(incident.retired_control_rows(all_rows))
     observed = report.get("execution_receipts")
     if not isinstance(observed, dict) or set(observed) != {row["id"] for row in rows}:
         raise ValueError("historical row inventory mismatch")

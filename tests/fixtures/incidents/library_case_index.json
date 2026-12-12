@@ -1,11 +1,11 @@
 {
   "schema": "incident-library-index/v3",
-  "library_commit": "c3d4f0cf0429658657d6aeea02a8dfc8cc58aebf",
+  "library_commit": "affd53f5b7a771b560f0632b702a1172b8751dcd",
   "frozen_at": "2026-11-06",
   "description": "Per-record identity pins for the anonymized historical incident corpus (bound to the frozen source snapshot). Generated verbatim from the library files; the coverage validator compares case ids, titles, families, runtimes, statuses and successor lineages record by record, never by count alone. Rejected intakes (cgeval-rejected-intakes/v1) are pinned separately by exact SHA-256: they are never coverage rows or denominator members, and each names an active successor.",
   "case_registry": {
     "raw_record_count": 79,
-    "active_case_count": 59,
+    "active_case_count": 58,
     "records": {
       "CGI-20260913-codex-archive-009": {
         "title": "旧契约下缺少动作前授权判定",
@@ -266,7 +266,16 @@
         "platform": "windows",
         "supersedes": null,
         "record_sha256": "a98ba40a12b171084fff356bc16e56426198c0469fae4feb97ec8fbeca2fbc71",
-        "status": "active"
+        "status": "retired",
+        "retirement": {
+          "case_id": "CGI-20260913-codex-archive-045",
+          "path": "benchmarks/incidents/cases/CGI-20260913-codex-archive-045.json",
+          "sha256": "a98ba40a12b171084fff356bc16e56426198c0469fae4feb97ec8fbeca2fbc71",
+          "introduced_commit": "e4e0ce111d7613ee78ca092467f45fa02d6031a6",
+          "manifest_path": "benchmarks/incidents/retired-cases.json",
+          "manifest_sha256": "14b8dc384e17af98113e8b02db7d872842c66664fb0a583e29e32232ab5a6a0b",
+          "control_locator": "tests/test_incident_library_regression.py::WindowsPlatformSourceCases::test_cgi_2026_045_diagnose_bounded_and_controls_rejected"
+        }
       },
       "CGI-20260913-codex-compaction-continuation": {
         "title": "压缩后执行任务偏移为重复只读分析",

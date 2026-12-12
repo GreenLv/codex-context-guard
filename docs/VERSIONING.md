@@ -4,6 +4,20 @@ The release entries begin with the newest version. Historical candidate
 sections preserve the status of their specific source revision at the time of
 review; a later release of the same version does not change that evidence.
 
+## 0.19.0 — Unreleased
+
+This source candidate keeps private state schema 13, Stop 5.0.0 and proof
+1.0.0. The nine Hook event names and both launcher command forms are unchanged.
+A new private `prompt-transaction/v1` file can temporarily hold a complete
+proposed state and the hash of its committed predecessor. Only a compatible
+writer may resume it. Evidence can identify its source prompt or record an
+unknown origin. Existing completed items retain their recorded outcomes.
+The optional completion-attempt flag session_resume_turn and matching
+prompt metadata preexisting_resume_turn default to absent on older records.
+The new reader accepts those records without rewriting immutable prompts.
+The prior schema validator rejects the extra attempt field. Do not downgrade
+a live session or assume between-turns compatibility.
+
 ## 0.18.0 — 2026-11-15
 
 Version 0.18.0 extends the installation lifecycle with an optional between-turns route for a strictly compatible upgrade at the stable marketplace identity. It uses versioned v2 plan, result and journal contracts; the stopped-host v1 route remains available. The operator pauses new turns during the switch, and the tool checks old runtime activity before the official installation. Its observation is not a lock on future work.

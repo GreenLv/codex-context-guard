@@ -1251,7 +1251,7 @@
     },
     "prompts": {
       "type": "array",
-      "description": "Metadata only. Immutable full text lives in private prompts/Pxxxx.json files."
+      "description": "Metadata only. Optional preexisting_resume_turn mirrors the source flag for resumed turns. Immutable full text lives in private prompts/Pxxxx.json files."
     },
     "requirements": {
       "type": "array",
@@ -1764,6 +1764,10 @@
             },
             "turn_id": {
               "type": "string"
+            },
+            "session_resume_turn": {
+              "type": "boolean",
+              "description": "A compact or resume event continued an outstanding task before another prompt in this turn."
             },
             "token_sha256": {
               "type": "string",

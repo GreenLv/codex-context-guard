@@ -663,6 +663,7 @@ class ContextGuardTests(unittest.TestCase):
                 state["evidence"].append(
                     {
                         "id": evidence_id,
+                        "core_origin_prompt_id": requirement["prompt_id"],
                         "adapter_manifest_version": cg.ADAPTER_MANIFEST_VERSION,
                         "operation": negated_operation,
                         "subjectId": list(obligation["subject_ids"]),
@@ -713,6 +714,7 @@ class ContextGuardTests(unittest.TestCase):
         )
         evidence = {
             "id": "E9001",
+            "core_origin_prompt_id": requirement["prompt_id"],
             "adapter_manifest_version": cg.ADAPTER_MANIFEST_VERSION,
             "operation": obligation.get("operation"),
             "subjectId": list(obligation["subject_ids"]),

@@ -5,6 +5,30 @@ boundary of that candidate. Later releases may include the same implementation;
 see [versioning](VERSIONING.md) and [compatibility](COMPATIBILITY.md) for the
 released behavior and upgrade boundaries.
 
+## 0.19.0 source candidate
+
+Prompt intake runs under the session lock. After publishing immutable
+records and required bindings, the writer stages the derived state, saves
+the committed state and removes the transaction. A later writer checks
+the base, prompt catalog, session, state hash and source dependencies.
+It can finish one verified successor or discard an already committed
+duplicate. An unexplained gap blocks certification and retention cleanup.
+Read-only diagnostics never commit a pending transaction.
+
+A file read establishes an observation. For a supported edit, completion
+also requires the corresponding effect and a matching current readback.
+A changed target during Stop rolls back business writes. Active proof and
+staged checkpoint references survive rotation of the 200 recent unreferenced
+observations. Recovery reuses an event-local evaluation context, checks its
+sources again before returning, and persists no cache across events.
+
+Only supported shell and patch calls with textual results need transcript
+corroboration. The reader checks a stable snapshot, keeps a single matching
+terminal event and refuses duplicates. The total limit is 64 MiB. An
+ordinary row is limited to 1 MiB. A larger row up to 32 MiB can be skipped
+only when strict parsing rules it out as a candidate. The cooperative two
+second budget is checked between rows and before returning the result.
+
 ## Optional commentary source binding (0.14.2 candidate)
 
 The host-selected transcript remains the completed-message source. With the

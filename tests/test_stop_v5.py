@@ -1138,12 +1138,17 @@ class StopV5Tests(unittest.TestCase):
                                   f"{new_root['id']}.json").exists())
                 # The state transaction and unit binding were never saved.
                 recovered = cg.load_state(directory, event("t3", ""))
-                self.assertEqual(recovered["integrity"]["status"],
-                                 "recovered_from_prompts")
-                self.assertEqual(recovered["root_controls"], [])
+                # A tail without a binding cannot be replayed as a new unit.
+                # Protect existing business history, but give it no authority.
+                self.assertEqual(recovered["integrity"]["status"], "failed")
+                self.assertEqual(recovered["root_controls"], before["root_controls"])
                 self.assertIsNone(cg.current_root_control_projection(recovered, directory))
-                self.assertTrue(any(row["prompt_id"] == new_root["id"]
-                                    for row in recovered["requirements"]))
+                with self.assertRaises(cg.StateIntegrityError):
+                    cg.require_usable_state(recovered)
+                self.assertTrue(any(row["id"] == new_root["id"]
+                                    for row in cg.prompt_records_from_disk(directory)))
+                self.assertEqual(cg._retention_state_facts(directory),
+                                 (None, "prompt_catalog_incomplete"))
             finally:
                 if previous is None:
                     os.environ.pop("CONTEXT_GUARD_DATA_DIR", None)
@@ -1519,9 +1524,9 @@ class StopV5Tests(unittest.TestCase):
             previous = os.environ.get("CONTEXT_GUARD_DATA_DIR")
             os.environ["CONTEXT_GUARD_DATA_DIR"] = str(root / "private")
             try:
-                def event(kind, **fields):
+                def event(kind, turn="turn", **fields):
                     return dict(hook_event_name=kind, session_id="git-replay-v5",
-                                cwd=str(repo_a), turn_id="turn", **fields)
+                                cwd=str(repo_a), turn_id=turn, **fields)
                 def observed(command, output):
                     cg.dispatch(event("PostToolUse", tool_name="exec_command",
                                       tool_input={"cmd": f"git -C {repo_b} {command}"},
@@ -1529,7 +1534,7 @@ class StopV5Tests(unittest.TestCase):
                 cg.dispatch(event("UserPromptSubmit", prompt="context-guard on"))
                 prior = (f'请在 "{repo_b}" 仓库工作。' if os.name == "nt"
                          else f"请在 {repo_b} 仓库工作。")
-                cg.dispatch(event("UserPromptSubmit", prompt=prior))
+                cg.dispatch(event("UserPromptSubmit", "repo-selection", prompt=prior))
                 cg.dispatch(event("UserPromptSubmit", prompt="提交改动，并推送 origin main。"))
                 old, new = "a" * 40, "b" * 40
                 observed("rev-parse --show-toplevel", str(repo_b) + "\n")
@@ -1589,9 +1594,9 @@ class StopV5Tests(unittest.TestCase):
                 previous = os.environ.get("CONTEXT_GUARD_DATA_DIR")
                 os.environ["CONTEXT_GUARD_DATA_DIR"] = str(Path(tmp) / "private")
                 try:
-                    def event(kind, **fields):
+                    def event(kind, turn="turn", **fields):
                         return dict(hook_event_name=kind, session_id="win-git-v5",
-                                    cwd=tmp, turn_id="turn", **fields)
+                                    cwd=tmp, turn_id=turn, **fields)
                     def observed(command, output):
                         cg.dispatch(event("PostToolUse", tool_name="exec_command",
                                           tool_input={"cmd": f'git -C "{selected}" {command}',
@@ -1600,7 +1605,7 @@ class StopV5Tests(unittest.TestCase):
                     with mock.patch.object(cg, "_verified_windows_target",
                                            side_effect=lambda raw, **_: raw):
                         cg.dispatch(event("UserPromptSubmit", prompt="context-guard on"))
-                        cg.dispatch(event("UserPromptSubmit", prompt=prior_text))
+                        cg.dispatch(event("UserPromptSubmit", "repo-selection", prompt=prior_text))
                         cg.dispatch(event("UserPromptSubmit", prompt="提交改动，并推送 origin main。"))
                         observed("rev-parse --show-toplevel", selected + "\n")
                         observed("show -s --format=%H%n%P%n%T HEAD",
@@ -1989,6 +1994,64 @@ class StopV5Tests(unittest.TestCase):
         state["prompts"][0]["turn_id"] = "current"
         self.assertIsNone(cg.core_host_origin_prompt(state, {"turn_id": "current"}))
         self.assertIsNone(cg.core_host_origin_prompt(state, {}))
+
+    def test_cross_unit_late_result_only_affects_exact_prohibition(self):
+        for same_target in (True, False):
+            with self.subTest(same_target=same_target), physical_tempdir(prefix="cross-unit-") as tmp:
+                previous = os.environ.get("CONTEXT_GUARD_DATA_DIR")
+                os.environ["CONTEXT_GUARD_DATA_DIR"] = str(Path(tmp) / "private")
+                try:
+                    def event(kind, turn, **fields):
+                        return dict(hook_event_name=kind, session_id="cross-v5", cwd=tmp,
+                                    turn_id=turn, **fields)
+                    web = Path(tmp) / "packages/web/src/request.ts"
+                    api = Path(tmp) / "packages/api/src/request.ts"
+                    for target in (web, api):
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_text("old\n", encoding="utf-8")
+                    cg.dispatch(event("UserPromptSubmit", "control", prompt="context-guard on"))
+                    cg.dispatch(event("UserPromptSubmit", "prior", prompt="修复本轮文件。"))
+                    web_patch = f"*** Begin Patch\n*** Update File: {web}\n@@\n-old\n+new\n*** End Patch\n"
+                    cg.dispatch(event("PreToolUse", "prior", tool_name="apply_patch",
+                                      tool_use_id="earlier-call", tool_input={"patch": web_patch}))
+                    web.write_text("new\n", encoding="utf-8")
+                    other = web if same_target else Path(tmp) / "packages/docs/src/other.ts"
+                    api_root = root_locator(api) if os.name == "nt" else "packages/api/src/request.ts"
+                    other_root = (root_locator(other) if os.name == "nt" else
+                                  "packages/web/src/request.ts" if same_target else "packages/docs/src/other.ts")
+                    root = (f"切换到新任务。请只修改 {api_root}。错误日志还提到了 "
+                            f"{other_root}，但本轮不要动后者。")
+                    cg.dispatch(event("UserPromptSubmit", "current", prompt=root))
+                    cg.dispatch(event("PostToolUse", "prior", tool_name="apply_patch",
+                                      tool_use_id="earlier-call", tool_input={"patch": web_patch},
+                                      tool_response={"success": True}))
+                    cg.dispatch(event("PostToolUse", "current", tool_name="exec_command",
+                                      tool_input={"cmd": f"cat {api}"},
+                                      tool_response={"exit_code": 0, "output": "old\n"}))
+                    api.write_text("new\n", encoding="utf-8")
+                    api_patch = f"*** Begin Patch\n*** Update File: {api}\n@@\n-old\n+new\n*** End Patch\n"
+                    cg.dispatch(event("PostToolUse", "current", tool_name="apply_patch",
+                                      tool_input={"patch": api_patch}, tool_response={"success": True}))
+                    cg.dispatch(event("PostToolUse", "current", tool_name="exec_command",
+                                      tool_input={"cmd": f"cat {api}"},
+                                      tool_response={"exit_code": 0, "output": "new\n"}))
+                    self.assertEqual(cg.dispatch(event("Stop", "current",
+                        last_assistant_message="API 文件已修改并回读。")), {})
+                    state = cg.load_state(Path(tmp) / "private/sessions-v2/cross-v5",
+                                          event("Stop", "current"))
+                    row = next(r for r in state["decision_log"][-1]["core_projections"]
+                               if r["predicate"] == "edit_with_prohibition")
+                    self.assertEqual(row["constraint_state"],
+                                     "constraint_unresolved" if same_target else "constraint_active")
+                    self.assertEqual(row["crossing_host_event_ids"], ["E0001"] if same_target else [])
+                    self.assertEqual(row["violating_host_event_ids"], [])
+                    if same_target:
+                        self.assertFalse(row["certifiable"])
+                finally:
+                    if previous is None:
+                        os.environ.pop("CONTEXT_GUARD_DATA_DIR", None)
+                    else:
+                        os.environ["CONTEXT_GUARD_DATA_DIR"] = previous
 
 
 if __name__ == "__main__":
