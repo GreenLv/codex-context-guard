@@ -1,10 +1,12 @@
-name: Fast-forward Dependabot HOL patches
+name: Fast-forward scoped Dependabot updates
 
 on:
   workflow_run:
     workflows: [PR validation, HOL Plugin Scanner]
     types: [completed]
-    branches: ['dependabot/github_actions/hashgraph-online/ai-plugin-scanner-action-*']
+    branches:
+      - 'dependabot/github_actions/hashgraph-online/ai-plugin-scanner-action-*'
+      - 'dependabot/github_actions/actions/setup-node-*'
   workflow_dispatch:
 
 permissions:

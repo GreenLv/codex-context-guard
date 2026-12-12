@@ -1,4 +1,4 @@
-"""Fast-forward a checked Dependabot HOL Action patch from trusted main code."""
+"""Fast-forward scoped, verified Dependabot Action updates from trusted main code."""
 
 from __future__ import annotations
 
@@ -25,6 +25,17 @@ from .hol_action import (
 
 REPOSITORY = "GreenLv/codex-context-guard"
 BRANCH_PREFIX = f"dependabot/github_actions/{UPSTREAM_ACTION}-"
+NODE_ACTION = "actions/setup-node"
+NODE_PATH = ".github/workflows/ci.yml"
+NODE_BRANCH_PREFIX = f"dependabot/github_actions/{NODE_ACTION}-"
+NODE_PIN = re.compile(
+    rf"(?m)^([ ]+-[ ]+uses: {re.escape(NODE_ACTION)}@)({SHA_PATTERN})( # v){ACTION_VERSION}$".encode()
+)
+NODE_OCCURRENCE = re.compile(
+    rb"(?im)^[ \t]*(?:-[ \t]*)?uses:[ \t]*"
+    rb"(?:(?:[>|][+-]?[ \t]*(?:\#[^\r\n]*)?\r?\n[ \t]*)|(?:\r?\n[ \t]*))?"
+    rb"[\"']?actions/setup-node(?:@|[\"']|[ \t]|$)"
+)
 DEPENDABOT_ID = 49699333
 SHA = re.compile(SHA_PATTERN)
 CHECKS = (("validation-shadow.yml", "PR validation required"), (HOL_WORKFLOW, "scan"))
@@ -117,8 +128,46 @@ def changed_pin(before: bytes, after: bytes) -> tuple[str, str]:
     return ".".join(map(str, new_version)), new_sha.decode("ascii")
 
 
+def changed_node_pin(before: bytes, after: bytes) -> tuple[str, str]:
+    """Require exactly one stable same-major setup-node patch or minor update."""
+    old, new = tuple(NODE_PIN.finditer(before)), tuple(NODE_PIN.finditer(after))
+    require(
+        len(old) == len(new) == 1
+        and len(tuple(NODE_OCCURRENCE.finditer(before))) == 1
+        and len(tuple(NODE_OCCURRENCE.finditer(after))) == 1,
+        "setup-node must occur exactly once with a full SHA and stable version",
+    )
+    old_pin, new_pin = old[0], new[0]
+    old_sha, new_sha = old_pin[2], new_pin[2]
+    old_version = tuple(map(int, old_pin.groups()[3:]))
+    new_version = tuple(map(int, new_pin.groups()[3:]))
+    require(
+        old_sha != new_sha and old_version[0] > 0
+        and old_version[0] == new_version[0] and new_version > old_version,
+        "setup-node update must be a higher stable patch or minor in the same major",
+    )
+    require(
+        before[:old_pin.start(2)] + new_pin[2] + old_pin[3]
+        + b".".join(new_pin.groups()[3:]) + before[old_pin.end():] == after,
+        "CI workflow contains changes outside the setup-node pin",
+    )
+    return ".".join(map(str, new_version)), new_sha.decode("ascii")
+
+
+def branch_policy(branch: str) -> tuple[str, str, str]:
+    """Resolve only the two explicitly supported Dependabot branches."""
+    for prefix, action, path in (
+        (BRANCH_PREFIX, UPSTREAM_ACTION, HOL_PATH),
+        (NODE_BRANCH_PREFIX, NODE_ACTION, NODE_PATH),
+    ):
+        if isinstance(branch, str) and re.fullmatch(re.escape(prefix) + ACTION_VERSION, branch):
+            return prefix, action, path
+    raise Ineligible("completion event is outside the Dependabot Action update scope")
+
+
 def verify_commit(candidate: Candidate, endpoint: str) -> None:
     head, base = candidate.head, candidate.base
+    prefix, action, path = branch_policy(candidate.branch)
     commit = api(f"{endpoint}/commits/{head}")
     require(
         commit["sha"] == head and [parent["sha"] for parent in commit["parents"]] == [base]
@@ -138,15 +187,15 @@ def verify_commit(candidate: Candidate, endpoint: str) -> None:
     raw = command("git", "diff-tree", "--no-commit-id", "--no-abbrev", "--no-renames", "-r", base, head)
     require(
         re.fullmatch(rb":100644 100644 [0-9a-f]{40} [0-9a-f]{40} M\t"
-                     + re.escape(HOL_PATH.encode()) + rb"\n", raw) is not None,
-        "PR must change only the regular HOL workflow file",
+                     + re.escape(path.encode()) + rb"\n", raw) is not None,
+        "PR must change only its scoped regular workflow file",
     )
-    version, sha = changed_pin(
-        command("git", "show", f"{base}:{HOL_PATH}"), command("git", "show", f"{head}:{HOL_PATH}")
-    )
-    require(candidate.branch == BRANCH_PREFIX + version, "Dependabot ref and target version differ")
-    tag = api(f"repos/{UPSTREAM_ACTION}/commits/v{version}")
-    require(tag["sha"] == sha, "HOL Action SHA differs from the upstream release tag")
+    before = command("git", "show", f"{base}:{path}")
+    after = command("git", "show", f"{head}:{path}")
+    version, sha = changed_pin(before, after) if action == UPSTREAM_ACTION else changed_node_pin(before, after)
+    require(candidate.branch == prefix + version, "Dependabot ref and target version differ")
+    tag = api(f"repos/{action}/commits/v{version}")
+    require(tag["sha"] == sha, "Action SHA differs from the upstream release tag")
 
 
 def verify_checks(candidate: Candidate, endpoint: str, repo_id: int) -> None:
@@ -182,10 +231,10 @@ def evaluate(repo: dict, endpoint: str, run: dict) -> Candidate:
     require(
         run["event"] == "pull_request" and run["conclusion"] == "success"
         and (run.get("head_repository") or {}).get("id") == repo["id"]
-        and SHA.fullmatch(head) is not None
-        and re.fullmatch(re.escape(BRANCH_PREFIX) + ACTION_VERSION, branch) is not None,
-        "completion event is outside the Dependabot HOL patch scope",
+        and SHA.fullmatch(head) is not None,
+        "completion event is outside the Dependabot Action update scope",
     )
+    branch_policy(branch)
     owner = repo["full_name"].split("/")[0]
     query = urlencode({"state": "open", "base": "main", "head": f"{owner}:{branch}"})
     pulls = api(f"{endpoint}/pulls?{query}")

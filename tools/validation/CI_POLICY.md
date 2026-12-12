@@ -135,19 +135,30 @@ runs even after a failure and checks every job required by the resolved profile.
 A missing, failed, cancelled or skipped required job fails the summary; only
 unselected lanes may be skipped. Missing classification also fails closed.
 
-## Automatic fast-forward for HOL Action patches
+## Automatic fast-forward for scoped Dependabot updates
 
 The fast-forward workflow runs from `main` after PR validation or HOL scanning
 finishes. It considers only an open, same-repository Dependabot PR with one
-verified commit directly on current `main`. The sole change must be a full-SHA
-pin and version comment for a higher patch release in the same HOL Action
-major/minor series. The SHA must match the upstream tag. The latest PR validation
-and HOL scan must pass on that head, and the scan must retain evidence for the
-current GitHub test merge. Before scanning, the HOL workflow reads
-`scanner-version.txt` from the exact upstream Action commit pinned in the
-checked-out workflow. Both reports must identify that scanner version, so the
-same patch rule covers updates that change the bundled scanner. Missing or
-invalid upstream metadata fails the workflow.
+verified commit directly on current `main`. Two narrow update routes are allowed:
+
+- For `hashgraph-online/ai-plugin-scanner-action`, the sole change must be its
+  full-SHA pin and version comment in `.github/workflows/hol-plugin-scanner.yml`,
+  with a higher patch release in the same major/minor series. Before scanning,
+  the HOL workflow reads `scanner-version.txt` from the pinned Action commit.
+  Both reports must identify that scanner version. Invalid metadata fails.
+- For `actions/setup-node`, the sole change must be its only full-SHA pin and
+  version comment in `.github/workflows/ci.yml`. The old and new versions must
+  be stable releases in the same positive major, and the new version must be a
+  higher patch or minor. Duplicate or unpinned occurrences, prereleases, major
+  upgrades and all other file or line changes are outside scope.
+
+For either route, the Dependabot branch version must match the comment and
+upstream tag, and the pinned SHA must equal that tag's resolved commit. The
+latest PR validation and HOL scan must pass for the exact PR head, with the
+expected job names and scan evidence for the current GitHub test merge. The
+same repository, verified Dependabot commit, direct-parent, check freshness,
+PR re-read and atomic non-forced main ref update rules apply to both routes.
+A successful eligibility check alone is not a merge.
 
 The workflow only fetches Git objects from the PR. It executes the copy of the
 merge script from `main`. A private GitHub App installed only on this repository
