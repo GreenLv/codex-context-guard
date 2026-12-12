@@ -27,6 +27,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,6 +38,21 @@ ENTRY = ROOT / "scripts" / "context_guard.py"
 
 INFORMATION_REQUEST = "帮我讲一下这个仓库的主要内容，以及实现的核心逻辑"
 ANSWER = "主要内容与核心逻辑如下……"
+
+
+class InformationGrammarStartupTests(unittest.TestCase):
+    def test_cold_import_defers_information_grammars_until_evaluation(self):
+        spec = importlib.util.spec_from_file_location("cg_grammar_startup", ENTRY)
+        module = importlib.util.module_from_spec(spec)
+        with mock.patch.object(re, "compile", wraps=re.compile) as compile_pattern:
+            spec.loader.exec_module(module)
+        startup_patterns = [call.args[0] for call in compile_pattern.call_args_list if call.args]
+        self.assertNotIn(module._INFORMATION_CLAUSE_PATTERN, startup_patterns)
+        self.assertNotIn(module._INFORMATION_TUTORIAL_STEP_PATTERN, startup_patterns)
+        self.assertTrue(module._reply_only_request_shape("What does the plugin do?"))
+        self.assertFalse(module._reply_only_request_shape("Explain the code and deploy the changes."))
+        self.assertTrue(module._information_tutorial_reply("如何发布版本？", "先运行测试，然后创建标签并发布版本。"))
+        self.assertFalse(module._information_tutorial_reply("如何发布版本？", "先运行测试，然后我来发布。"))
 
 
 class InformationDeliveryHarness(unittest.TestCase):

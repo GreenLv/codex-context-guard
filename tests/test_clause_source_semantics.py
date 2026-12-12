@@ -48,6 +48,28 @@ class ClauseSourceSemantics(unittest.TestCase):
         kwargs = {"clauses": cg.clause_metadata(text)} if diagnostic else {}
         return cg.verification_contract("R001", text, {"assets": []}, [], **kwargs)
 
+    def test_evidence_operation_agrees_with_complete_semantic_derivation(self):
+        samples = [
+            "", "请勿修改 config.py。", "这是描述。核对验收情况。",
+            "先编辑 a.py 再推送，随后运行测试。", "先核对测试，再修改反馈。",
+            "我已经修改 a.py，现在请你修改 b.py。", "不要提交。请推送当前分支。",
+            "执行 " + "条件 " * 200 + "不要修改 config.py。运行 tests/。",
+            "Edit a.py and run tests. Review the result.",
+            "Check the report. Do not push the change.",
+            "勘误：“修改 README.md”。先核对代码，别提交。", "具体任务稍后给出。",
+            "请修改 a.py，再运行测试，最后查看结果。", "请运行测试。以后再发布。",
+        ]
+        for text in samples:
+            with self.subTest(text=text[:28]):
+                full = cg._primary_positive_clause(cg._semantic_clause_metadata(text))
+                expected = full["operation"] if full else "unspecified"
+                self.assertEqual(cg.primary_clause_operation(text), expected)
+
+    def test_evidence_operation_does_not_build_subjects_or_surfaces(self):
+        with mock.patch.object(cg, "prompt_subjects", side_effect=AssertionError("unneeded subjects")), \
+                mock.patch.object(cg, "visual_reference_source_text", side_effect=AssertionError("unneeded view")):
+            self.assertEqual(cg.primary_clause_operation("请修改 a.py。下一步由我确认。"), "local_edit")
+
     def test_second_locator_around_400_uses_full_source_in_both_routes(self):
         other = "/" + "a" * 166 + "/other.py"
         for length in range(399, 410):

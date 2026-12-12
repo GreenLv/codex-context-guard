@@ -22,6 +22,19 @@ staged checkpoint references survive rotation of the 200 recent unreferenced
 observations. Recovery reuses an event-local evaluation context, checks its
 sources again before returning, and persists no cache across events.
 
+When two items come from the same prompt, the evaluator can reuse a
+selection that found no unique action for the same category and execution
+kind. This requires the verified source and a unique item in the current
+phase. A child with its own source span is evaluated separately. Looking
+up a canceled action for diagnosis extends only that lookup's scope.
+Recovery displays the outstanding proofs from the same view as the item
+statuses.
+
+The information and tutorial grammars compile on first use. Windows
+reuses the native function declarations and descriptor layout. Each
+permission check still reads the current user and the object's access
+rules. No handle, identity or permission decision is shared.
+
 Only supported shell and patch calls with textual results need transcript
 corroboration. The reader checks a stable snapshot, keeps a single matching
 terminal event and refuses duplicates. The total limit is 64 MiB. An
@@ -170,7 +183,7 @@ One Stop event evaluates through a single private, explicitly passed
   built from stale bytes.
 - **Failure strategy.** Memo exhaustion falls back to direct computation;
   nothing is truncated, dropped or fabricated. Nothing is written to product
-  state, no module-level cache exists, and no memo crosses events.
+  state, and no evaluation memo crosses events.
 
 ## Session ownership and bounded storage (since 0.15.0)
 

@@ -29,6 +29,7 @@ import tempfile
 import threading
 import time
 import zlib
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import unquote, urlparse
@@ -2195,15 +2196,9 @@ def _format_sid_bytes(raw: bytes) -> str:
     return "S-" + "-".join(parts)
 
 
-def _windows_current_user_sid() -> str:
-    """Return the current process user's SID as a string via native APIs.
-
-    TOKEN_USER.User is a SID_AND_ATTRIBUTES whose ``Sid`` member is a pointer
-    to a SID stored elsewhere in the token buffer, not the SID bytes
-    themselves: the pointer must be read from the struct and dereferenced
-    before GetLengthSid/ConvertSidToStringSidW. The SID bytes are copied into
-    a locally owned buffer so nothing later references the token memory.
-    """
+@lru_cache(maxsize=1)
+def _windows_user_bindings(load: Any) -> tuple[Any, ...]:
+    """Reuse native declarations only. All handles and query results stay per call."""
     import ctypes
     from ctypes import wintypes
 
@@ -2213,10 +2208,14 @@ def _windows_current_user_sid() -> str:
     class TOKEN_USER(ctypes.Structure):
         _fields_ = [("User", SID_AND_ATTRIBUTES)]
 
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = load("advapi32", use_last_error=True)
+    kernel32 = load("kernel32", use_last_error=True)
     GetCurrentProcess = kernel32.GetCurrentProcess
+    GetCurrentProcess.argtypes = []
     GetCurrentProcess.restype = wintypes.HANDLE
+    CloseHandle = kernel32.CloseHandle
+    CloseHandle.argtypes = [wintypes.HANDLE]
+    CloseHandle.restype = wintypes.BOOL
     OpenProcessToken = advapi32.OpenProcessToken
     OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD,
                                  ctypes.POINTER(wintypes.HANDLE)]
@@ -2237,6 +2236,24 @@ def _windows_current_user_sid() -> str:
     LocalFree.argtypes = [wintypes.HLOCAL]
     LocalFree.restype = wintypes.HLOCAL
 
+    return (TOKEN_USER, GetCurrentProcess, OpenProcessToken, GetTokenInformation,
+            GetLengthSid, ConvertSidToStringSidW, LocalFree, CloseHandle)
+
+
+def _windows_current_user_sid() -> str:
+    """Return the current process user's SID as a string via native APIs.
+
+    TOKEN_USER.User is a SID_AND_ATTRIBUTES whose ``Sid`` member is a pointer
+    to a SID stored elsewhere in the token buffer, not the SID bytes
+    themselves: the pointer must be read from the struct and dereferenced
+    before GetLengthSid/ConvertSidToStringSidW. The SID bytes are copied into
+    a locally owned buffer so nothing later references the token memory.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    (TOKEN_USER, GetCurrentProcess, OpenProcessToken, GetTokenInformation,
+     GetLengthSid, ConvertSidToStringSidW, LocalFree, close_handle) = _windows_user_bindings(ctypes.WinDLL)
     token = wintypes.HANDLE()
     if not OpenProcessToken(GetCurrentProcess(), 0x0008, ctypes.byref(token)):
         raise ctypes.WinError(ctypes.get_last_error())
@@ -2273,7 +2290,7 @@ def _windows_current_user_sid() -> str:
                 LocalFree(ctypes.cast(text, wintypes.HLOCAL))
             return _format_sid_bytes(sid_copy.raw[:length])
     finally:
-        kernel32.CloseHandle(token)
+        close_handle(token)
 
 
 def _windows_expected_sddl(is_directory: bool) -> str:
@@ -2287,12 +2304,13 @@ def _windows_expected_sddl(is_directory: bool) -> str:
     )
 
 
-def _windows_query_dacl_sddl(path: Path) -> str | None:
-    """Read an object's DACL as canonical SDDL text, or None when unavailable."""
+@lru_cache(maxsize=1)
+def _windows_dacl_query_bindings(load: Any) -> tuple[Any, ...]:
+    """Reuse native declarations only. All handles and query results stay per call."""
     import ctypes
     from ctypes import wintypes
 
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32 = load("advapi32", use_last_error=True)
     GetNamedSecurityInfoW = advapi32.GetNamedSecurityInfoW
     GetNamedSecurityInfoW.argtypes = [
         wintypes.LPCWSTR, wintypes.INT, wintypes.DWORD,
@@ -2309,10 +2327,20 @@ def _windows_query_dacl_sddl(path: Path) -> str | None:
         ctypes.POINTER(wintypes.LPWSTR), ctypes.POINTER(wintypes.DWORD),
     ]
     ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
-    LocalFree = ctypes.WinDLL("kernel32", use_last_error=True).LocalFree
+    LocalFree = load("kernel32", use_last_error=True).LocalFree
     LocalFree.argtypes = [wintypes.HLOCAL]
     LocalFree.restype = wintypes.HLOCAL
 
+    return (GetNamedSecurityInfoW, ConvertSecurityDescriptorToStringSecurityDescriptorW, LocalFree)
+
+
+def _windows_query_dacl_sddl(path: Path) -> str | None:
+    """Read an object's DACL as canonical SDDL text, or None when unavailable."""
+    import ctypes
+    from ctypes import wintypes
+
+    (GetNamedSecurityInfoW, ConvertSecurityDescriptorToStringSecurityDescriptorW,
+     LocalFree) = _windows_dacl_query_bindings(ctypes.WinDLL)
     security = wintypes.LPVOID()
     # SE_FILE_OBJECT; DACL only: owner/group/SACL pointers stay null.
     result = GetNamedSecurityInfoW(
@@ -2337,9 +2365,10 @@ def _windows_query_dacl_sddl(path: Path) -> str | None:
         LocalFree(ctypes.cast(security, wintypes.HLOCAL))
 
 
-def _windows_apply_protected_dacl(path: Path, expected_sddl: str) -> None:
+@lru_cache(maxsize=1)
+def _windows_relative_descriptor_type() -> type:
+    """Reuse the layout so ctypes does not intern a new pointer type per write."""
     import ctypes
-    from ctypes import wintypes
 
     class SECURITY_DESCRIPTOR_RELATIVE(ctypes.Structure):
         """MS-DTYP self-relative layout: 1+1+2 header, then four UINT32
@@ -2355,6 +2384,14 @@ def _windows_apply_protected_dacl(path: Path, expected_sddl: str) -> None:
             ("OffsetDacl", ctypes.c_uint32),
         ]
 
+    return SECURITY_DESCRIPTOR_RELATIVE
+
+
+def _windows_apply_protected_dacl(path: Path, expected_sddl: str) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    SECURITY_DESCRIPTOR_RELATIVE = _windows_relative_descriptor_type()
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     ConvertStringSecurityDescriptorToSecurityDescriptorW = (
@@ -9033,7 +9070,10 @@ _INFORMATION_HOW = (
     rf"{_INFORMATION_TOPIC}|how\s+(?:to|do\s+(?:i|we|you))\s+"
     rf"(?:run|execute|modify|configure|publish|deploy|verify|test|install|restart)\s+{_INFORMATION_TOPIC})"
 )
-_INFORMATION_CLAUSE_RE = re.compile(
+# These large fixed grammars are only used to verify an informational
+# request or tutorial. Let re compile each on first use. A tool result or
+# cold diagnostic read should not pay to compile either grammar.
+_INFORMATION_CLAUSE_PATTERN = (
     rf"(?:{_INFORMATION_ZH_HEAD}(?:一下)?\s*(?:{_INFORMATION_HOW}|{_INFORMATION_TOPIC})"
     rf"|{_INFORMATION_ZH_HEAD}(?:一下)?{_INFORMATION_ZH_TOPIC}怎么跑"
     rf"|{_INFORMATION_EN_HEAD}\s+(?:{_INFORMATION_HOW}|{_INFORMATION_TOPIC})"
@@ -9049,8 +9089,7 @@ _INFORMATION_CLAUSE_RE = re.compile(
     rf"|which\s+version\s+supports\s+{_INFORMATION_TOPIC}"
     rf"|哪个版本支持\s*{_INFORMATION_TOPIC}|什么时候运行\s*{_INFORMATION_TOPIC}"
     rf"|(?:{_INFORMATION_ZH_HEAD}(?:一下)?)?有没有漏洞"
-    rf"|{_INFORMATION_ZH_HEAD}(?:一下)?(?:到时候)?(?:如何|怎样|怎么)(?:比较|观察|判定))",
-    re.IGNORECASE,
+    rf"|{_INFORMATION_ZH_HEAD}(?:一下)?(?:到时候)?(?:如何|怎样|怎么)(?:比较|观察|判定))"
 )
 _INFORMATION_COORDINATION_RE = re.compile(
     r"[\n。！？!?；;，,]+|\b(?:and|then|also|but)\b|然后|随后|并且|并|以及",
@@ -9139,7 +9178,7 @@ def _reply_only_request_shape(text: str) -> bool:
             continue
         if not subsequent and _information_why_question(body):
             continue
-        if _INFORMATION_CLAUSE_RE.fullmatch(body):
+        if re.fullmatch(_INFORMATION_CLAUSE_PATTERN, body, re.IGNORECASE):
             continue
         # Coordinated topic lists inherit only the information operator from
         # a complete earlier clause, never an arbitrary fragment or action.
@@ -9151,12 +9190,11 @@ def _reply_only_request_shape(text: str) -> bool:
     return True
 
 
-_INFORMATION_TUTORIAL_STEP_RE = re.compile(
+_INFORMATION_TUTORIAL_STEP_PATTERN = (
     rf"(?:(?:先|然后|再|接下来|你需要(?:先)?)\s*)*"
     rf"(?:运行|执行|打开|修改|创建|发布|部署|配置|验证)\s*{_INFORMATION_TOPIC}"
     rf"|(?:(?:first|next|then)\s+|you\s+(?:need\s+to|should)\s+)*"
-    rf"(?:run|execute|open|modify|create|publish|deploy|configure|verify)\s+{_INFORMATION_TOPIC}",
-    re.IGNORECASE,
+    rf"(?:run|execute|open|modify|create|publish|deploy|configure|verify)\s+{_INFORMATION_TOPIC}"
 )
 
 
@@ -9175,11 +9213,13 @@ def _information_tutorial_reply(prompt: str, reply: str) -> bool:
     body = re.sub(r"^(?:修改|操作|发布|运行|配置)?步骤(?:是|如下)?[:：]\s*", "", reply)
     steps = [s.strip() for s in _INFORMATION_COORDINATION_RE.split(body) if s.strip()]
     return bool(steps) and len(steps) <= 32 and all(
-        _INFORMATION_TUTORIAL_STEP_RE.fullmatch(step) for step in steps
+        re.fullmatch(_INFORMATION_TUTORIAL_STEP_PATTERN, step, re.IGNORECASE) for step in steps
     )
 
 
-def _action_clause_time_state(clause: str, category: str) -> str:
+def _action_clause_time_state(
+    clause: str, category: str, *, _context: "EvaluationContext | None" = None,
+) -> str:
     """Return the root-time state of one sourced action clause.
 
     This is shared by persisted metadata, Stop action selection and resume
@@ -9195,9 +9235,10 @@ def _action_clause_time_state(clause: str, category: str) -> str:
         if action is None:
             return "unsupported"
     else:
-        matches = list(action_matches(pattern, clause)) if pattern is not None else []
+        match_source = _context.action_matches_of if _context is not None else action_matches
+        matches = match_source(pattern, clause) if pattern is not None else []
         if matches:
-            action = _root_action_head(clause, pattern)
+            action = _select_action_head(clause, matches)
         elif ((command := _direct_shell_command_object(clause)) is not None
               and command[0] == category
               and (action := re.search(re.escape(command[2]), clause)) is not None):
@@ -9217,11 +9258,12 @@ def _action_clause_time_state(clause: str, category: str) -> str:
     # ``别`` is a negator as a standalone imperative but is lexical material
     # in ``分别``.  Normalize that coordinator before applying the repository's
     # established clause-negation grammar.
-    normalized = instruction_text(clause).replace("分别", "")
+    view = _context.instruction_view(clause) if _context is not None else instruction_text(clause)
+    normalized = view.replace("分别", "")
     if (CLAUSE_NEGATION_RE.search(normalized)
             or REPLY_ACTION_NEGATION_PREFIX_RE.search(normalized)):
         return "denied"
-    if DEFERRED_ACTION_CLAUSE_RE.search(instruction_text(clause)):
+    if DEFERRED_ACTION_CLAUSE_RE.search(view):
         return "future_observation"
     if _root_action_condition(clause, action) is not None:
         return "waiting"
@@ -11338,7 +11380,14 @@ def _root_action_condition(
 
 def _root_action_head(source: str, pattern: re.Pattern[str]) -> re.Match[str]:
     """Choose the effect after an antecedent, not an action word within it."""
-    matches = action_matches(pattern, source)
+    return _select_action_head(source, action_matches(pattern, source))
+
+
+def _select_action_head(
+    source: str, matches: list[re.Match[str]] | tuple[re.Match[str], ...],
+) -> re.Match[str]:
+    if len(matches) == 1:
+        return matches[0]
     for match in reversed(matches):
         if _root_action_condition(source, match):
             return match
@@ -11985,7 +12034,7 @@ class EvaluationContext:
         self._control_projection: dict[str, Any] | None = None
         self._control_projection_done = False
         self._bases: dict[tuple, dict[str, Any] | None] = {}
-        self._action_sources: dict[tuple[str, str, str], list[str]] = {}
+        self._action_sources: dict[tuple[str, str, str], tuple[str, ...]] = {}
         # Root-record identities consumed this event, for the commit recheck.
         self._consumed: dict[str, tuple[str, str]] = {}
         self._basis_impure = False
@@ -12095,7 +12144,9 @@ class EvaluationContext:
             self._count("instruction_view_computed")
         return parsed.instruction_view(preserve_newlines=preserve_newlines)
 
-    def action_matches_of(self, pattern: re.Pattern[str], text: str) -> list[re.Match[str]]:
+    def action_matches_of(
+        self, pattern: re.Pattern[str], text: str,
+    ) -> list[re.Match[str]] | tuple[re.Match[str], ...]:
         key = (id(pattern), text)
         cached = self._searches.get(key)
         if cached is not None and cached[0] is pattern:
@@ -12309,9 +12360,33 @@ class EvaluationContext:
                 bool(include_controlled),
                 frozenset(allowed_item_ids) if allowed_item_ids is not None else None)
 
+    @staticmethod
+    def _source_key(text: str, category: str, execution_kind: Any) -> tuple[str, str, str]:
+        return (text, category, "" if execution_kind is None else str(execution_kind))
+
+    def source_excludes_basis(self, item_id: str, category: str) -> bool:
+        """Only reuse an exact, already-admitted negative clause selection.
+
+        Siblings from one prompt often have the same absent or ambiguous
+        source. A span-bound child uses its own text. Missing projections,
+        duplicate IDs and refused memo entries take the full path.
+        """
+        if self._item_index is None or self._root_records is None:
+            return False
+        items = self._item_index.get(item_id)
+        if not items or len(items) != 1 or items[0].get("execution_source_span") is not None:
+            return False
+        item = items[0]
+        root = self._root_records.get(str(item.get("prompt_id")))
+        if root is None:
+            return False
+        key = self._source_key(root["text"], category, item.get("execution_kind"))
+        sources = self._action_sources.get(key)
+        return sources is not None and len(sources) != 1
+
     def action_sources_of(self, root_text: str, category: str,
-                          execution_kind: Any) -> list[str]:
-        key = (root_text, category, "" if execution_kind is None else str(execution_kind))
+                          execution_kind: Any) -> list[str] | tuple[str, ...]:
+        key = self._source_key(root_text, category, execution_kind)
         cached = self._action_sources.get(key)
         if cached is not None:
             return cached
@@ -12433,7 +12508,7 @@ def _action_source_filter(
                 or (command_object := _direct_shell_command_object(clause)) is not None
                 and command_object[0] == category)
             and ((category == "local_edit" and _direct_anaphoric_edit(clause))
-                 or _action_clause_time_state(clause, category) in {"current", "waiting"})
+                 or _action_clause_time_state(clause, category, _context=context) in {"current", "waiting"})
             and not _result_report_clause(clause)
             and not CLAUSE_NEGATION_RE.search(view(clause).replace("分别", ""))
             and not DESCRIPTION_FRAME_RE.search(view(clause))]
@@ -12456,11 +12531,17 @@ def _current_action_basis(
     if state is None or session_dir is None or category == "generic_work":
         return None
     if _context is not None:
+        _context._basis_impure = False
+        if (_root_records is None and _context.state is state
+                and _context.session_dir == session_dir and not reply_clause
+                and allowed_item_ids is not None and len(allowed_item_ids) == 1
+                and _context.source_excludes_basis(next(iter(allowed_item_ids)), category)):
+            _context._count("basis_source_excluded")
+            return None
         memo_key = _context.basis_key(
             category, reply_clause, include_satisfied=include_satisfied,
             include_unready=include_unready, include_controlled=include_controlled,
             allowed_item_ids=allowed_item_ids)
-        _context._basis_impure = False
         memo_hit = _context.cached_basis(memo_key)
         if memo_hit is not _MEMO_MISS:
             return memo_hit
@@ -12481,7 +12562,9 @@ def _current_action_basis(
                    else (_context.scope()["scoped_item_ids"] if _context is not None
                          else current_scope_projection(state)["scoped_item_ids"]))
     if include_controlled:
-        current_ids |= {
+        # The event's cached scope belongs to all callers. This diagnostic
+        # lookup alone may inspect a canceled item.
+        current_ids = current_ids | {
             str(ref["id"])
             for control in state.get("root_controls", [])
             if isinstance(control, dict) and "kind" in control
@@ -15145,39 +15228,44 @@ def append_prompt_unit_binding(
     atomic_write_json(path, record)
 
 
+def _clause_operation(clause: str) -> str:
+    # Only current-turn directives count for the obligation-bearing
+    # primary actions: reported history, other-actor work, attributed
+    # advice and deferred intentions stay context, so a planning-only
+    # prompt never inherits a stamped mutation operation. Verification
+    # categories keep their pre-existing reading — their words are
+    # routinely objects of another action ("处理后续审查意见").
+    # EVERY action span of a category is interpreted on its own, so a
+    # historical mention never shadows a later current directive in the
+    # same clause ("我已经修改 A，现在请你修改 B").
+    operations = [
+        category for category, pattern in ACTION_PATTERNS
+        if any(
+            category not in PRIMARY_CLAUSE_ACTIONS
+            or _clause_action_is_current(clause, hit)
+            for hit in action_matches(pattern, clause))
+    ]
+    primary_actions = [
+        operation for operation in operations if operation in PRIMARY_CLAUSE_ACTIONS
+    ]
+    if len(primary_actions) == 1 and set(operations).issubset(
+        {primary_actions[0], "test_verify"}
+    ):
+        operation = primary_actions[0]
+    else:
+        operation = (
+            operations[0]
+            if len(operations) == 1
+            else ("ambiguous" if operations else "unspecified")
+        )
+    return operation
+
+
 def _semantic_clause_metadata(text: str) -> dict[str, Any]:
     """Derive full source semantics in memory; never persist this projection."""
     clauses: list[dict[str, Any]] = []
     for clause in _protected_prompt_clauses(text):
-        # Only current-turn directives count for the obligation-bearing
-        # primary actions: reported history, other-actor work, attributed
-        # advice and deferred intentions stay context, so a planning-only
-        # prompt never inherits a stamped mutation operation. Verification
-        # categories keep their pre-existing reading — their words are
-        # routinely objects of another action ("处理后续审查意见").
-        # EVERY action span of a category is interpreted on its own, so a
-        # historical mention never shadows a later current directive in the
-        # same clause ("我已经修改 A，现在请你修改 B").
-        operations = [
-            category for category, pattern in ACTION_PATTERNS
-            if any(
-                category not in PRIMARY_CLAUSE_ACTIONS
-                or _clause_action_is_current(clause, hit)
-                for hit in action_matches(pattern, clause))
-        ]
-        primary_actions = [
-            operation for operation in operations if operation in PRIMARY_CLAUSE_ACTIONS
-        ]
-        if len(primary_actions) == 1 and set(operations).issubset(
-            {primary_actions[0], "test_verify"}
-        ):
-            operation = primary_actions[0]
-        else:
-            operation = (
-                operations[0]
-                if len(operations) == 1
-                else ("ambiguous" if operations else "unspecified")
-            )
+        operation = _clause_operation(clause)
         subjects = [item["id"] for item in prompt_subjects(clause, include_threads=True)]
         lowered = visual_reference_source_text(clause).casefold()
         if re.search(r"视觉|图片|图像|image|visual|截图|ui|界面|页面", lowered):
@@ -15213,7 +15301,13 @@ def primary_clause_operation(text: str) -> str:
     Empty or wholly negated prompts stay ``unspecified``; denied operations
     therefore never become evidence stamps for affirmative work.
     """
-    clause = _primary_positive_clause(_semantic_clause_metadata(text))
+    # Stamping tool evidence needs no subjects or presentation surface.
+    # Consume affirmative clauses only through the first concrete action.
+    clause = _first_concrete_clause(
+        {"clause": raw, "operation": _clause_operation(raw)}
+        for raw in _protected_prompt_clauses(text)
+        if _affirmative_clause(raw)
+    )
     if clause is None:
         return "unspecified"
     operation = clause.get("operation")
@@ -15228,23 +15322,33 @@ def _positive_clause_texts(metadata: dict[str, Any]) -> list[str]:
     ]
 
 
+def _affirmative_clause(text: str) -> bool:
+    return not CLAUSE_NEGATION_RE.search(instruction_text(text))
+
+
 def _positive_clause_records(metadata: dict[str, Any]) -> list[dict[str, Any]]:
     """Filter full semantic records; diagnostic strings are not source."""
     return [
         clause
         for clause in metadata.get("clauses") or []
         if isinstance(clause, dict)
-        and not CLAUSE_NEGATION_RE.search(instruction_text(str(clause.get("clause") or "")))
+        and _affirmative_clause(str(clause.get("clause") or ""))
     ]
 
 
 def _primary_positive_clause(metadata: dict[str, Any]) -> dict[str, Any] | None:
     """Select the first concrete affirmative clause, then a safe fallback."""
-    clauses = _positive_clause_records(metadata)
+    return _first_concrete_clause(iter(_positive_clause_records(metadata)))
+
+
+def _first_concrete_clause(clauses: Iterator[dict[str, Any]]) -> dict[str, Any] | None:
+    fallback = None
     for clause in clauses:
+        if fallback is None:
+            fallback = clause
         if clause.get("operation") not in {None, "", "unspecified", "ambiguous"}:
             return clause
-    return clauses[0] if clauses else None
+    return fallback
 
 
 _QUOTED_SPAN_RE = re.compile(
@@ -17971,8 +18075,8 @@ def recovery_packet(session_dir: Path, state: dict[str, Any], *, char_limit: int
         sections.append("## Current reason and next step\n- Waiting conditions remain unmet. Obtain the matching root confirmation or bound external fact; do not infer completion from other evidence.")
     elif current:
         sections.append("## Current reason and next step\n- Resolve the remaining predicates and unknown sources; retain observed results. Read omitted conditions and check delivery, descendants and required proofs before whole completion.")
-    unresolved = unresolved_proof_obligations(state)
-    obligations = [f"{key}: {','.join(value)}" for key, value in unresolved.items() if key in current]
+    obligations = [f"{key}: {','.join(row['proofs_remaining'])}"
+                   for key, row in feedback_items.items() if key in current and row["proofs_remaining"]]
     if obligations:
         sections.append("## Unresolved verification obligations\n- " + "\n- ".join(obligations))
     decisions = state.get("decision_log", [])
@@ -18612,7 +18716,7 @@ def _fulfilled_for_item(
 
 def unresolved_proof_obligations(state: dict[str, Any]) -> dict[str, list[str]]:
     unresolved: dict[str, list[str]] = {}
-    index = _ProofIndex(state)
+    index = None
     for collection in ("requirements", "acceptance_items"):
         for item in state.get(collection, []):
             contract = item.get("verification_contract")
@@ -18620,6 +18724,8 @@ def unresolved_proof_obligations(state: dict[str, Any]) -> dict[str, list[str]]:
                 continue
             if contract.get("mode") != "enforced":
                 continue
+            if index is None:
+                index = _ProofIndex(state)
             fulfilled = _fulfilled_for_item(state, item, index)
             missing = [
                 str(obligation.get("id"))

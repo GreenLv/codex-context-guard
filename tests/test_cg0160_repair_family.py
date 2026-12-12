@@ -710,10 +710,56 @@ class F03WindowsAbiLayout(IsolatedEnvironment):
             ctypes, "WinDLL",
             side_effect=lambda name, **_: dll if name == "advapi32" else kernel,
             create=True,
-        ):
+        ) as load:
             text = cg._windows_current_user_sid()
+            sid[8] = b"\x16"
+            self.assertEqual(cg._windows_current_user_sid(), "S-1-5-22")
+            self.assertEqual(load.call_count, 2)
         self.assertEqual(observed["address"], ctypes.addressof(sid))
         self.assertEqual(text, "S-1-5-21")
+
+    def test_dacl_queries_reuse_declarations_but_read_the_object_each_time(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        text = ctypes.create_unicode_buffer("D:P")
+        pointer = ctypes.cast(text, wintypes.LPVOID)
+        queries = []
+        releases = []
+
+        def query(path, *params):
+            queries.append(path)
+            if len(queries) == 2:
+                return 5
+            ctypes.cast(params[-1], ctypes.POINTER(wintypes.LPVOID))[0] = pointer
+            return 0
+
+        def convert(_value, _revision, _flags, output, _size):
+            ctypes.cast(output, ctypes.POINTER(wintypes.LPVOID))[0] = pointer
+            return 1
+
+        dll = self._function_dll(
+            GetNamedSecurityInfoW=query,
+            ConvertSecurityDescriptorToStringSecurityDescriptorW=convert)
+        kernel = self._function_dll(LocalFree=releases.append)
+        with mock.patch.object(ctypes, "WinDLL", create=True, side_effect=[dll, kernel]) as load:
+            path = Path("synthetic-private")
+            self.assertEqual(cg._windows_query_dacl_sddl(path), "D:P")
+            self.assertIsNone(cg._windows_query_dacl_sddl(path))
+            self.assertEqual(load.call_count, 2)
+        self.assertEqual(queries, [str(path.absolute())] * 2)
+        self.assertEqual(len(releases), 2)
+        with mock.patch.object(ctypes, "WinDLL", create=True, side_effect=OSError("load failed")):
+            with self.assertRaisesRegex(OSError, "load failed"):
+                cg._windows_query_dacl_sddl(path)
+
+    def test_self_relative_descriptor_type_is_stable(self) -> None:
+        import ctypes
+
+        layout = cg._windows_relative_descriptor_type()
+        self.assertIs(layout, cg._windows_relative_descriptor_type())
+        self.assertEqual(ctypes.sizeof(layout), 20)
+        self.assertEqual(layout.OffsetDacl.offset, 16)
 
     def test_format_sid_bytes_matches_windows_shape(self) -> None:
         self.assertEqual(

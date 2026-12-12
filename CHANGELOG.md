@@ -14,6 +14,8 @@ Versions are listed newest first. See [GitHub Releases](https://github.com/Green
 
 ### Changes
 
+- Checking why a task was canceled leaves it out of the remaining work. Recovery also skips repeated checks for the same missing or ambiguous instruction.
+- Tool events load the explanation and tutorial rules only when needed. Windows reuses the setup for permission checks and still reads the current permissions on each check.
 - Late results from another task cannot certify the new task. Active proofs keep their evidence as the recent history rotates. Equivalent shell command fields are accepted, conflicting fields remain unverified.
 - Handoff exports list tool names and outcomes instead of recent input and output summaries. Credential filtering now covers token and cookie fields.
 - Ordinary tools keep the existing approval flow. A missing observation leaves the task unverified. See [compatibility](docs/COMPATIBILITY.md) for recovery and upgrade limits.

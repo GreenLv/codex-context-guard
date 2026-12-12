@@ -49,7 +49,8 @@ class StopPerformanceRegressionTests(unittest.TestCase):
             self.assertLessEqual(captured.get("scope_computed", 0), 4)
             self.assertLessEqual(captured.get("prompt_record_read", 0), 60)
             self.assertLessEqual(captured.get("fragments_computed", 0), 260)
-            self.assertLessEqual(captured.get("basis_evaluated", 0), 2600)
+            self.assertGreater(captured.get("basis_source_excluded", 0), 1000)
+            self.assertLessEqual(captured.get("basis_evaluated", 0), 650)
             self.assertLessEqual(captured.get("action_sources_computed", 0), 200)
 
     def test_s0_small_session_has_no_reuse_overhead_regression(self):

@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import context_guard as cg  # noqa: E402
@@ -50,6 +51,87 @@ class EvaluationContextTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(self.state, snapshot)
         self.assertEqual(counters.get("scope_computed"), 1)
+
+    def test_siblings_share_negative_selection_without_losing_source_checks(self):
+        counters = {}
+        ctx = self.context(counters)
+        actual = cg.current_feedback_view(self.state, self.session_dir, ctx)
+        direct = cg.current_feedback_view(self.state, self.session_dir, self.context(text_budget_bytes=0))
+        self.assertEqual(actual, direct)
+        self.assertGreater(counters.get("basis_source_excluded", 0), 0)
+        self.assertTrue(ctx.verify_consumed_sources())
+        root = next(p for p in self.state["prompts"] if str(p["id"]) in ctx.root_records())
+        (self.session_dir / root["file"]).unlink()
+        self.assertFalse(ctx.verify_consumed_sources())
+
+    def test_controlled_scope_never_leaks_into_ordinary_checks(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.environ["CONTEXT_GUARD_DATA_DIR"] = root
+            built = fx.build_session(fx.load_runtime(), root, "CT")
+            event = dict(hook_event_name="UserPromptSubmit", session_id=built["session_id"],
+                         cwd=root, turn_id="cancel", prompt="取消当前任务。")
+            cg.dispatch(event)
+            directory = built["session_dir"]
+            state = cg.load_state(directory, dict(event, hook_event_name="Stop"))
+            cancel = next(c for c in state["root_controls"] if c.get("kind") == "cancel")
+            ref = cancel["items"][0]
+            expected = cg.current_scope_projection(state)["scoped_item_ids"]
+            self.assertNotIn(ref["id"], expected)
+            for order in ((True, False), (False, True)):
+                with self.subTest(order=order):
+                    ctx = cg.EvaluationContext(state, directory)
+                    for include in order:
+                        kwargs = dict(allowed_item_ids={ref["id"]}, include_satisfied=True,
+                                      include_unready=True, include_controlled=include)
+                        args = state, ref["action"], "", directory
+                        direct = cg._current_action_basis(*args, **kwargs)
+                        actual = cg._current_action_basis(*args, **kwargs, _context=ctx)
+                        self.assertEqual(actual, direct)
+                        self.assertEqual(ctx.scope()["scoped_item_ids"], expected)
+
+    def test_only_unambiguous_item_and_exact_phase_can_reuse_negative(self):
+        ctx = self.context()
+        root = ctx.root_records()
+        item = next(r for r in self.state["requirements"] if str(r["prompt_id"]) in root)
+        item_id = item["id"]
+        text = root[str(item["prompt_id"])]["text"]
+        ctx.item_index()
+        self.assertFalse(ctx.source_excludes_basis(item_id, "remote_push"))
+        self.assertFalse(ctx.action_sources_of(text, "remote_push", item.get("execution_kind")))
+        self.assertTrue(ctx.source_excludes_basis(item_id, "remote_push"))
+        ctx.new_phase("mutating")
+        self.assertFalse(ctx.source_excludes_basis(item_id, "remote_push"))
+        item["execution_source_span"] = [0, 3]
+        for case in ("span", "duplicate", "over_budget"):
+            with self.subTest(case=case):
+                if case == "duplicate":
+                    item.pop("execution_source_span")
+                    self.state["acceptance_items"].append(dict(item))
+                if case == "over_budget":
+                    self.state["acceptance_items"].pop()
+                check = self.context(text_budget_bytes=0) if case == "over_budget" else self.context()
+                check.root_records()
+                check.item_index()
+                check.action_sources_of(text, "remote_push", item.get("execution_kind"))
+                self.assertFalse(check.source_excludes_basis(item_id, "remote_push"))
+
+    def test_recovery_uses_one_proof_view_and_keeps_the_required_obligation(self):
+        current = cg.current_scope_projection(self.state)["current_item_ids"]
+        item = next(i for i in self.state["requirements"] if i["id"] in current)
+        item["verification_contract"] = {"mode": "enforced", "obligations": [{"id": "check-1"}]}
+        original = cg.unresolved_proof_obligations
+        with mock.patch.object(cg, "unresolved_proof_obligations", wraps=original) as query:
+            packet = cg.recovery_packet(self.session_dir, self.state, char_limit=64000)
+            self.assertEqual(query.call_count, 1)
+        self.assertIn(item["id"] + ": check-1", packet)
+
+    def test_no_proof_index_for_only_non_enforced_or_superseded_items(self):
+        state = {"requirements": [
+            {"id": "R", "status": "superseded", "verification_contract": {"mode": "enforced"}},
+            {"id": "S", "verification_contract": {"mode": "observe"}},
+        ]}
+        with mock.patch.object(cg, "_ProofIndex", side_effect=AssertionError("unneeded index")):
+            self.assertEqual(cg.unresolved_proof_obligations(state), {})
 
     def test_t02_inplace_state_change_requires_new_phase(self):
         counters = {}
