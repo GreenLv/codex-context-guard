@@ -211,7 +211,8 @@ class EditCompletionReviewTests(unittest.TestCase):
                       state["decision_log"][-1]["reason_codes"])
 
     def test_test_before_last_edit_does_not_certify_combined_requirement(self):
-        root = f"请修改 {self.target}，并运行 {self.target} 的测试。"
+        target = self.host.root_target(self.target)
+        root = f"请修改 {target}，并运行 {target} 的测试。"
         self.host.start(root)
         self.host.command("test-before", f"pytest {self.target}", stdout="1 passed\n")
         self.host.patch("edit", self.target, "before\n", "after\n")
@@ -223,7 +224,8 @@ class EditCompletionReviewTests(unittest.TestCase):
         self.assertFalse(row["certifiable"])
 
     def test_test_after_last_edit_certifies_combined_requirement(self):
-        root = f"请修改 {self.target}，并运行 {self.target} 的测试。"
+        target = self.host.root_target(self.target)
+        root = f"请修改 {target}，并运行 {target} 的测试。"
         self.host.start(root)
         self.host.patch("edit", self.target, "before\n", "after\n")
         self.host.readback("read", self.target, "after\n")

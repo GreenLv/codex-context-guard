@@ -1,5 +1,6 @@
 """Source, retention and input consistency for ordinary evidence."""
 import copy
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -119,7 +120,8 @@ class EvidenceSourceAndRetentionTests(unittest.TestCase):
     def test_compact_new_turn_preserves_typed_host_readback(self):
         h = self.wire
         command = h.readback_command(self.target)
-        h.start(f"请用宿主 Bash 调用 `{command}` 完整回读该文件。")
+        shell = "PowerShell" if os.name == "nt" else "Bash"
+        h.start(f"请用宿主 {shell} 调用 `{command}` 完整回读该文件。")
         h.turn_id = "resumed"
         cg.dispatch(h.event("SessionStart", source="compact"))
         h.readback("resumed-read", self.target, "off\n")
@@ -134,7 +136,8 @@ class EvidenceSourceAndRetentionTests(unittest.TestCase):
         old_turn = h.turn_id
         h.turn_id = "next"
         command = h.readback_command(self.target)
-        cg.dispatch(h.event("UserPromptSubmit", prompt=f"请用宿主 Bash 调用 `{command}` 完整回读该文件。"))
+        shell = "PowerShell" if os.name == "nt" else "Bash"
+        cg.dispatch(h.event("UserPromptSubmit", prompt=f"请用宿主 {shell} 调用 `{command}` 完整回读该文件。"))
         h.turn_id = old_turn
         h.readback("late-prior", self.target, "off\n")
         h.turn_id = "next"

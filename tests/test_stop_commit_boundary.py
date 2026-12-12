@@ -76,7 +76,7 @@ class CommitBoundaryMatrix(unittest.TestCase):
         with mock.patch.object(cg.secrets, "token_urlsafe",
                                return_value="boundary"):
             cg.dispatch(self.event("UserPromptSubmit",
-                                   prompt=f"$context-guard\n请先核对 {target} 后修复文档。"))
+                                   prompt=f"$context-guard\n请核对 {target} 的内容。"))
         cg.dispatch(self.event("PostToolUse", tool_name="shell",
                                tool_input={"command": f"cat {target}"},
                                tool_response={"exit_code": 0, "output": "subject"}))
@@ -97,7 +97,7 @@ class CommitBoundaryMatrix(unittest.TestCase):
                                return_value="boundary"):
             cg.dispatch(self.event(
                 "UserPromptSubmit",
-                prompt=f"$context-guard\n请先核对 {target} 后修复文档。"))
+                prompt=f"$context-guard\n请核对 {target} 的内容。"))
         cg.dispatch(self.event("PostToolUse", tool_name="shell",
                                tool_input={"command": f"cat {target}"},
                                tool_response={"exit_code": 0, "output": "subject"}))

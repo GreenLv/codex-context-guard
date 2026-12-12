@@ -305,7 +305,7 @@ class CommitAtomicityTests(unittest.TestCase):
                                return_value="atomicity"):
             cg.dispatch(self.event(
                 "UserPromptSubmit",
-                prompt=f"$context-guard\n请先核对 {target} 后修复文档。"))
+                prompt=f"$context-guard\n请核对 {target} 的内容。"))
         cg.dispatch(self.event("PostToolUse", tool_name="shell",
                                tool_input={"command": f"cat {target}"},
                                tool_response={"exit_code": 0, "output": "subject"}))
@@ -314,12 +314,16 @@ class CommitAtomicityTests(unittest.TestCase):
 
         def corrupt_after_apply(state, checkpoint, turn):
             real_apply(state, checkpoint, turn)
+            self.assertEqual(state["completion_checkpoint"]["status"], "complete")
+            self.assertTrue(state["requirements"])
+            self.assertTrue(all(item["status"] == "pass" for item in state["requirements"]))
             self._corrupt_prompt_record(state, "mutate")
 
         with mock.patch.object(cg, "apply_checkpoint",
-                               side_effect=corrupt_after_apply):
+                               side_effect=corrupt_after_apply) as apply:
             result = cg.dispatch(self.event(
                 "Stop", last_assistant_message="任务已经全部完成。"))
+        apply.assert_called_once()
         saved = self.raw_state()
         self.assertEqual(result.get("continue"), False)
         self.assertEqual([i["status"] for i in saved["requirements"]],
