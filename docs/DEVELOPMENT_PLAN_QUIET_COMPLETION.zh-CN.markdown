@@ -1,6 +1,8 @@
 # Context Guard 开发计划｜提高完成核验可靠性，保持日常使用无感
 
-2026-12-12 · 维护者工作文档 · 待实施
+2026-12-12 · 维护者工作文档 · 原始开发计划
+
+本计划对应 0.19.0。下文保留实施前的风险判断和拟议验收方法。实际交付以[更新日志](../CHANGELOG.zh-CN.md)、[本地验收记录](LOCAL_ACCEPTANCE.md)和[发布验收附件](https://github.com/GreenLv/codex-context-guard/releases/download/v0.19.0/context-guard-0.19.0-acceptance.json)为准。
 
 评审基线为 `4a2460c60572d87174cbe9362a4fdde9a9ab2a89`，对应 0.18.0 产品线。本文不分配发布版本，不改变现有安装、配置或授权。
 

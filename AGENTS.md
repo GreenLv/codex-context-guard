@@ -177,8 +177,8 @@ authoritative.
   profile on the exact commit; manual daily runs supply the actual prior baseline.
   A daily request never overrides a selected full minimum.
   Tags do not rerun CI. Current checkout rules are in
-  `tools/validation/CI_POLICY.md`; the packaged `docs/CI_POLICY.md` is the
-  0.18.0 release snapshot until the next product release.
+  `tools/validation/CI_POLICY.md`. The packaged `docs/CI_POLICY.md` is the
+  policy snapshot for the corresponding product release.
   Identity, repository, privacy, Ruff and compile checks run once per candidate.
 - During conformance, schema, or digest repair loops, first replay the focused
   reproducer and close the affected input family across the reference encoder,

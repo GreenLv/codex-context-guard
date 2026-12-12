@@ -1,5 +1,9 @@
 # Daily upgrade entry
 
+For 0.18.0 to 0.19.0, use the [stopped-host v1 route](../../docs/UPGRADE_0_19_0.md).
+The runtime changes exceed the between-turns compatibility rule. Prepare
+while Desktop is running, then quit Desktop before applying this upgrade.
+
 Version 0.18.0 adds an optional between-turns route for
 a strictly compatible stable-entry upgrade while Codex stays open. The
 operator must wait for the current turn to end and pause new operations until
@@ -44,7 +48,9 @@ strict compatibility rule. The target must be newer; existing or ambiguous
 cache slots and unreviewed changes are refused. The official plugin add may
 remove the old cache. The tool does not copy files into a consumed cache.
 
-To form a v2 plan, use the fields in the v1 example below, change `schema` to
+For a compatible version pair only, set the target to its verified newer
+version. To form a v2 plan, use the fields in the v1 example below and change
+`schema` to
 `cg-daily-upgrade-plan/v2`, and add `transition_strategy` as `between-turns`
 and `old_artifact_dir` as the absolute path to the retained verified old
 release directory. Optional `drain_seconds` is an integer from 1 to 900;
@@ -76,7 +82,7 @@ state (never commit it):
   "schema": "cg-daily-upgrade-plan/v1",
   "entry": "context-guard@codex-context-guard",
   "marketplace": "codex-context-guard",
-  "target_version": "0.18.0",
+  "target_version": "0.19.0",
   "artifact_dir": "/absolute/path/to/extracted-release",
   "cwd": "/absolute/path/to/an/existing/directory",
   "desktop_executable": "/absolute/path/to/the/Codex/Desktop/binary",

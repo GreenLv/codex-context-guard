@@ -1,5 +1,8 @@
 # CI coverage policy
 
+This snapshot describes version 0.19.0. For later changes, see the
+[current source policy](https://github.com/GreenLv/codex-context-guard/blob/main/tools/validation/CI_POLICY.md).
+
 A manual full-profile run builds a manifest-exact candidate ZIP only after
 the required candidate jobs pass. The artifact includes a source-commit,
 runtime-digest, checksum, size and inventory receipt; repeat-pack equality is
@@ -13,7 +16,19 @@ every interpreter. Release candidates receive a risk-selected portability screen
 The runtime minimum remains Python 3.10; this policy changes where tests run,
 not which interpreters users must install.
 
-## Daily and full profiles
+## Test, daily and full profiles
+
+The `tests` profile is a narrow source-check profile for explicitly registered
+test owners. It derives the complete changed paths from the actual ancestor and
+head commits, checks the baseline validation map and unchanged shared fixtures,
+then executes the owner, static test importers and registered dynamic family on
+Linux 3.10/3.14 and macOS/Windows 3.12. Each module must run at least one test
+without an all-skipped result. It does not establish full-candidate, release or
+native-install evidence. Unregistered tests, deleted or renamed files, changed
+shared setup/import relationships and mixed inputs fall back to daily/full. A
+manual daily or full dispatch never becomes `tests`; release artifact creation
+still requires the full dispatch and its required summary.
+
 
 | Profile | Full behavior suite, phase-3 audit and source self-test | Additional checks |
 | --- | --- | --- |
@@ -43,7 +58,8 @@ fail the runner; capability-specific skips remain visible.
 
 ## Selection and release procedure
 
-Main pushes select daily coverage for ordinary changes and full coverage for
+PRs and main pushes use the same exact-diff `tests` selection where eligible.
+Other main pushes select daily coverage for ordinary changes and full coverage for
 compatibility, dependencies, launchers, CI policy, shared identity or unknown
 inputs. The selector verifies version-only changes to supported metadata by
 comparing the actual before and after contents. A changed dependency or Python
@@ -94,6 +110,16 @@ API or local failure falls back to running the ordinary lanes, which is the
 safer direction. Reuse consumes job and artifact evidence only; it does not
 establish live host behavior, trust or installation.
 
+Use clean exports of both commits for formal comparisons and recovery timing.
+Run the driver with `python -B` and unset `PYTHONPYCACHEPREFIX`. The interpreter
+can still read previously compiled files when writes are disabled. The driver
+checks `scripts` and `tools/validation` before and after sampling. If compiled
+files appear, the run fails and retains any observations already written.
+It never cleans or repairs the source trees. In-process samples reload the
+runtime and its sibling modules and clear Python's regular expression cache
+before each load. The interpreter and standard library remain shared. Record
+the driver version and do not combine these results with older measurements.
+
 Formal performance comparison is required when performance-sensitive behavior
 changes or a task explicitly requires it; it is not a universal per-release
 campaign. Full legacy formal results retain their original semantics. A scoped
@@ -119,3 +145,38 @@ candidate lanes remain independent jobs. The final `Candidate CI required` job
 runs even after a failure and checks every job required by the resolved profile.
 A missing, failed, cancelled or skipped required job fails the summary; only
 unselected lanes may be skipped. Missing classification also fails closed.
+
+## Automatic fast-forward for scoped Dependabot updates
+
+The fast-forward workflow runs from `main` after PR validation or HOL scanning
+finishes. It considers only an open, same-repository Dependabot PR with one
+verified commit directly on current `main`. Two narrow update routes are allowed:
+
+- For `hashgraph-online/ai-plugin-scanner-action`, the sole change must be its
+  full-SHA pin and version comment in `.github/workflows/hol-plugin-scanner.yml`,
+  with a higher patch release in the same major/minor series. Before scanning,
+  the HOL workflow reads `scanner-version.txt` from the pinned Action commit.
+  Both reports must identify that scanner version. Invalid metadata fails.
+- For `actions/setup-node`, the sole change must be its only full-SHA pin and
+  version comment in `.github/workflows/ci.yml`. The old and new versions must
+  be stable releases in the same positive major, and the new version must be a
+  higher patch or minor. Duplicate or unpinned occurrences, prereleases, major
+  upgrades and all other file or line changes are outside scope.
+
+For either route, the Dependabot branch version must match the comment and
+upstream tag, and the pinned SHA must equal that tag's resolved commit. The
+latest PR validation and HOL scan must pass for the exact PR head, with the
+expected job names and scan evidence for the current GitHub test merge. The
+same repository, verified Dependabot commit, direct-parent, check freshness,
+PR re-read and atomic non-forced main ref update rules apply to both routes.
+A successful eligibility check alone is not a merge.
+
+The workflow only fetches Git objects from the PR. It executes the copy of the
+merge script from `main`. A private GitHub App installed only on this repository
+supplies a short-lived token with Contents and Workflows write permissions.
+Configure the `hol-fast-forward` GitHub environment to allow deployments from
+`main` alone. Set its `HOL_APP_CLIENT_ID` variable and `HOL_APP_PRIVATE_KEY`
+secret through GitHub. Use manual dispatch on `main` to check token issuance
+and repository scope without updating refs. Automatic runs compare the previous
+`main` SHA in the ref update and let GitHub reject any non-fast-forward. A
+successful update triggers the usual `main` push workflows.

@@ -5,7 +5,7 @@ boundary of that candidate. Later releases may include the same implementation;
 see [versioning](VERSIONING.md) and [compatibility](COMPATIBILITY.md) for the
 released behavior and upgrade boundaries.
 
-## 0.19.0 source candidate
+## 0.19.0
 
 Prompt intake runs under the session lock. After publishing immutable
 records and required bindings, the writer stages the derived state, saves

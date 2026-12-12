@@ -1,6 +1,6 @@
 # Privacy and Data Handling
 
-## 0.19.0 source candidate
+## 0.19.0
 
 A session may briefly contain a private `prompt-transaction.json` with the
 same derived content as `state.json` and the previous state hash. A failure

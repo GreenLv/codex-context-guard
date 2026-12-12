@@ -4,9 +4,9 @@ The release entries begin with the newest version. Historical candidate
 sections preserve the status of their specific source revision at the time of
 review; a later release of the same version does not change that evidence.
 
-## 0.19.0 — Unreleased
+## 0.19.0 — 2026-12-13
 
-This source candidate keeps private state schema 13, Stop 5.0.0 and proof
+Version 0.19.0 keeps private state schema 13, Stop 5.0.0 and proof
 1.0.0. The nine Hook event names and both launcher command forms are unchanged.
 A new private `prompt-transaction/v1` file can temporarily hold a complete
 proposed state and the hash of its committed predecessor. Only a compatible

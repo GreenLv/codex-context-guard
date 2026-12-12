@@ -4,19 +4,21 @@ The newest section describes the current release. Older version sections retain
 their original compatibility and acceptance boundaries; a pending item in a
 historical section describes that point in time.
 
-## 0.19.0 — Unreleased
+## 0.19.0 — 2026-12-13
 
-The source candidate uses the same Python 3.10+ standard-library runtime
-and nine Hook events. Default modes add no tool approval or prompt to the
-ordinary path. Files with unsupported diff shapes or unavailable readback
-remain unverified. A transcript beyond 64 MiB, a conflicting result or an
-incomplete last line cannot certify a terminal result.
+Version 0.19.0 keeps the Python 3.10+ standard-library runtime and all
+nine Hook events. Ordinary tools keep their existing approvals. Unsupported
+diffs and missing readbacks leave edits unverified. A transcript over
+64 MiB, conflicting results or an incomplete last line cannot certify
+a terminal result.
 
-Keep using the published version for daily work. Use a fresh isolated HOME
-for each candidate installation. Preserve a session with a pending prompt
-transaction for the matching runtime to reconcile under its session lock.
-An older runtime does not know how to resume that transaction. Between-turns
-compatibility with this candidate has not been established.
+The runtime changes exceed the version-only compatibility rule for a
+between-turns switch. From 0.18.0, use the [stopped-client route](UPGRADE_0_19_0.md).
+Preserve the session and its matching runtime if a prompt transaction
+is pending. An older writer cannot reconcile that transaction and may
+reject a new completion record. Keep new sessions separate from any
+pre-upgrade recovery copy. The [acceptance record](LOCAL_ACCEPTANCE.md)
+describes the limits of each client check.
 
 ## 0.18.0 — 2026-11-15
 

@@ -5,17 +5,23 @@ Earlier candidate sections retain their original pending gates and failures;
 later outcomes do not retroactively change those observations. For the public
 release identity, follow the version's GitHub Release separately.
 
-## 0.19.0 — Unreleased source candidate
+## 0.19.0 — release-source evidence (2026-12-13)
 
-Development regressions cover interrupted input, edit and readback ordering,
-late tool results, evidence retention, command spelling, redaction and
-recovery. Source replay cannot establish client behavior or installation.
-The historical inventory retains one retired diagnostic report outside its
-66 active rows. A separate positive and negative diagnostic control remains
-mandatory. The original incident has no reproducible rejection chain.
+Source regressions cover interrupted input, edit and readback ordering,
+late results, cancellation, proof retention, command spelling, redaction
+and recovery. Additional checks compare character positions and UTF-8
+byte offsets, isolate imported modules and verify that an installed client
+can load its compatibility parser without borrowing checkout files.
+The 66 active historical cases include 49 direct replays
+and 17 analogous checks. One retired report lacks enough detail to replay
+its original rejection. Separate tests still require a valid diagnostic
+request to succeed and unauthorized control requests to fail.
 
-Exact candidate CI, HOL, installed and native results require separate
-receipts. Prior release evidence does not certify this candidate.
+The [release acceptance report](https://github.com/GreenLv/codex-context-guard/releases/download/v0.19.0/context-guard-0.19.0-acceptance.json)
+identifies the source commit, exact ZIP and each platform's checks. It
+distinguishes isolated installation, trusted CLI behavior, performance
+measurements and CI. The tests do not establish Desktop loading, a live
+between-turns upgrade or continuation of a user's existing daily task.
 
 ## 0.18.0 — release-source evidence (2026-11-15)
 

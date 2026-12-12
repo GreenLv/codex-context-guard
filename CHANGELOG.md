@@ -4,26 +4,25 @@
 
 Versions are listed newest first. See [GitHub Releases](https://github.com/GreenLv/codex-context-guard/releases) for published versions and [local acceptance](docs/LOCAL_ACCEPTANCE.md) for test results and platform limits. The [original detailed changelog](https://github.com/GreenLv/codex-context-guard/blob/1d5a0a0e5ddbefad5ee7fca778793d56b83d4081/CHANGELOG.md) preserves the earlier implementation and validation notes.
 
-## 0.19.0 — Unreleased
+## 0.19.0 — 2026-12-13
 
 ### Highlights
 
-- When you ask for an edit to `settings.txt`, reading the original alone can no longer verify that edit. For supported edits, Guard checks the reported change, a later read and the current file before marking the task complete.
-- A fully staged prompt can survive a failed state write. An incomplete record keeps its original text and prevents an uncertain task from being certified.
-- Recovery shares verified prompt reads within one event. Unrelated tools skip the terminal transcript scan. Supported calls can use a complete, stable transcript up to 64 MiB within the scan budget.
+- When you ask Codex to edit `settings.txt`, reading the original file cannot verify the edit. For supported edits, Guard checks the reported change, a later read and the current file before confirming completion.
+- After an interrupted save, Guard can recover a fully staged request on the next session write if its integrity checks pass. If the record is incomplete, Guard keeps any original text already saved and leaves completion unverified.
+- Recovery reuses verified inputs within one event. Guard skips the transcript scan for tools that cannot produce a command or patch result. For supported calls, Guard can check a complete, stable transcript up to 64 MiB within its scan budget.
 
 ### Changes
 
-- Checking why a task was canceled leaves it out of the remaining work. Recovery also skips repeated checks for the same missing or ambiguous instruction.
-- Tool events load the explanation and tutorial rules only when needed. Windows reuses the setup for permission checks and still reads the current permissions on each check.
-- Late results from another task cannot certify the new task. Active proofs keep their evidence as the recent history rotates. Equivalent shell command fields are accepted, conflicting fields remain unverified.
-- Handoff exports list tool names and outcomes instead of recent input and output summaries. Credential filtering now covers token and cookie fields.
-- Ordinary tools keep the existing approval flow. A missing observation leaves the task unverified. See [compatibility](docs/COMPATIBILITY.md) for recovery and upgrade limits.
-- Keep 0.18.0 for daily use. Install each test build in a fresh isolated Codex home. Between-turns upgrade to this candidate is unverified. If saving a prompt was interrupted, keep the session with its matching build until recovery finishes. Older versions cannot resume a pending write.
+- **Upgrading from 0.18.0 requires a stopped client.** Finish active work, quit Codex Desktop and use the [upgrade guide](docs/UPGRADE_0_19_0.md). If a prompt save was interrupted, finish recovery with the version that staged it. Version 0.18.0 cannot finish a pending 0.19.0 write.
+- Inspecting a cancellation leaves the canceled task out of the remaining work. A late tool result from another task cannot verify the new one. Active proofs keep their supporting observations as recent history rotates.
+- Ordinary tools keep the same approval flow. Guard can verify commands supplied in `cmd` or `command`. If both fields are present and conflict, the result remains unverified.
+- Exports now list tool names and outcomes in place of recent input and output summaries. Filtering covers token and cookie fields.
+- Guard can reuse the original text segments and positions across action checks. Only the compatibility API loads the legacy authorization parser. Windows reuses system function declarations and reads the current permissions on every check.
 
 ### Validation
 
-The [acceptance record](docs/LOCAL_ACCEPTANCE.md) separates source checks from installed and native results. This candidate is not published.
+See the [acceptance report](https://github.com/GreenLv/codex-context-guard/releases/download/v0.19.0/context-guard-0.19.0-acceptance.json) for the ZIP, source tests and separate macOS and Windows results. Isolated CLI checks do not establish Desktop behavior or continuity of an existing daily task.
 
 ## 0.18.0 — 2026-11-15
 

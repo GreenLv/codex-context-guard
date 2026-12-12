@@ -1,6 +1,7 @@
 # CI policy for the source checkout
 
-This is the current source-checkout policy. The packaged `docs/CI_POLICY.md` is the 0.18.0 release snapshot and is not updated by this CI-only change.
+This file tracks the current checkout. Each release packages a snapshot in
+`docs/CI_POLICY.md`.
 
 A manual full-profile run builds a manifest-exact candidate ZIP only after
 the required candidate jobs pass. The artifact includes a source-commit,
