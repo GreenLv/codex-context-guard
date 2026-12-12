@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import shlex
@@ -81,18 +80,38 @@ def option_from_command_context(context: str, option: str) -> str:
     raise RuntimeError(f"could not find {option} in private command context")
 
 
-def load_runtime_module(runtime: Path) -> Any:
-    previous = sys.dont_write_bytecode
-    try:
-        sys.dont_write_bytecode = True
-        spec = importlib.util.spec_from_file_location("context_guard_smoke", runtime)
-        if spec is None or spec.loader is None:
-            raise RuntimeError(f"cannot import {runtime}")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-    finally:
-        sys.dont_write_bytecode = previous
+def inspect_installed_state(
+    runtime: Path, state: dict[str, Any], environment: dict[str, str]
+) -> dict[str, Any]:
+    """Use a fresh interpreter so the checkout cannot satisfy missing imports."""
+    check = """
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(root))
+import context_guard as cg
+
+state = json.load(sys.stdin)
+cg.validate_state_integrity(state)
+statement = cg.parse_authorization_statement("create tag v1.2.3")
+if not statement or statement.get("actions") != ["tag"]:
+    raise RuntimeError("installed compatibility parser failed")
+for name, module in tuple(sys.modules.items()):
+    if name == "context_guard" or name.startswith("cg_"):
+        if Path(module.__file__).resolve().parent != root:
+            raise RuntimeError("unexpected runtime module origin")
+print(json.dumps({
+    "schema": cg.SCHEMA_VERSION,
+    "proof_protocol": cg.PROOF_PROTOCOL_VERSION,
+    "dormant": cg.execution_state_is_dormant(state.get("execution")),
+}))
+"""
+    result = run(
+        [sys.executable, "-I", "-S", "-B", "-c", check, str(runtime.parent)],
+        input_text=json.dumps(state, ensure_ascii=True),
+        environment=environment,
+    )
+    return json.loads(result.stdout)
 
 
 def main() -> int:
@@ -104,11 +123,11 @@ def main() -> int:
     runtime = plugin_root / "scripts" / "context_guard.py"
     if not runtime.is_file():
         raise RuntimeError(f"installed runtime not found: {runtime}")
-    # Stop protocol 4.0 / response-delivery and the 0.13 release gate lazily
-    # or plainly load their layers from the runtime's own scripts directory,
-    # so an installed plugin root without them can only fail the Stop and
-    # release-profile paths. Refuse with an explicit parity error.
+    # Some protocol layers are used only by a specific Hook, profile
+    # or compatibility call. Verify those files before starting the smoke.
     for layer_name in (
+        "cg_instruction.py",
+        "cg_legacy_statement.py",
         "cg_stop3.py",
         "cg_delivery.py",
         "cg_authority.py",
@@ -118,7 +137,7 @@ def main() -> int:
         if not layer.is_file():
             raise RuntimeError(
                 f"installed protocol layer missing: {layer}; the plugin "
-                "root is incomplete for the 0.13 lifecycle"
+                "root is incomplete for the installed lifecycle"
             )
 
     with tempfile.TemporaryDirectory(prefix="context-guard-smoke-") as temporary:
@@ -520,14 +539,12 @@ def main() -> int:
 
         state_path = private / "sessions-v2" / session_id / "state.json"
         state = json.loads(state_path.read_text(encoding="utf-8"))
-        module = load_runtime_module(runtime)
-        module.validate_state_integrity(state)
-        expected_schema = int(getattr(module, "SCHEMA_VERSION", 0))
+        checked = inspect_installed_state(runtime, state, environment)
+        expected_schema = int(checked["schema"])
         serialized = json.dumps(state, ensure_ascii=False)
         assertions = {
             "current_schema": state.get("schema_version") == expected_schema,
-            "proof_protocol": getattr(module, "PROOF_PROTOCOL_VERSION", None)
-            == "1.0.0",
+            "proof_protocol": checked["proof_protocol"] == "1.0.0",
             "root_and_resume_requirements": len(state.get("requirements", [])) == 2,
             "delegated_prompt": any(
                 item.get("authority") == "delegated"
@@ -561,9 +578,7 @@ def main() -> int:
             ),
         }
         if expected_schema >= 7:
-            assertions["execution_dormant"] = bool(
-                module.execution_state_is_dormant(state.get("execution"))
-            )
+            assertions["execution_dormant"] = checked["dormant"] is True
             assertions["no_execution_tickets"] = not state.get("execution", {}).get(
                 "action_tickets"
             )

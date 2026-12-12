@@ -40,7 +40,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
 try:
-    from cg_instruction import action_matches as lexical_action_matches
+    from cg_instruction import ParsedText as _ParsedText
     from cg_instruction import (
         fragments,
         governed_test_action,
@@ -60,7 +60,7 @@ except ModuleNotFoundError as exc:
     _instruction_module = importlib.util.module_from_spec(_instruction_spec)
     sys.modules["cg_instruction"] = _instruction_module
     _instruction_spec.loader.exec_module(_instruction_module)
-    lexical_action_matches = _instruction_module.action_matches
+    _ParsedText = _instruction_module.ParsedText
     fragments = _instruction_module.fragments
     governed_test_action = _instruction_module.governed_test_action
     instruction_text = _instruction_module.instruction_text
@@ -1235,17 +1235,21 @@ _FILE_EDIT_NOUN_SUFFIX_RE = re.compile(r"(?:器|工具|建议|意见|记录|历�
 
 
 def action_matches(pattern: re.Pattern[str], text: str) -> list[re.Match[str]]:
-    matches = lexical_action_matches(pattern, text)
+    return _parsed_action_matches(pattern, _ParsedText(text))
+
+
+def _parsed_action_matches(pattern: re.Pattern[str], source: _ParsedText) -> list[re.Match[str]]:
+    matches = source.action_matches(pattern)
     if not matches and pattern is dict(ACTION_PATTERNS)["local_edit"]:
-        candidates = lexical_action_matches(_FILE_EDIT_REQUEST_RE, text)
-        view = instruction_text(text)
+        candidates = source.action_matches(_FILE_EDIT_REQUEST_RE)
+        view = source.instruction_view(preserve_newlines=True)
         candidates = [match for match in candidates
                       if _FILE_EDIT_PREFIX_RE.fullmatch(view[:match.start()])
                       and not _FILE_EDIT_NOUN_SUFFIX_RE.match(view[match.end():])]
-        if candidates and any(subject.get("kind") == "path" for subject in prompt_subjects(text)):
+        if candidates and any(subject.get("kind") == "path" for subject in prompt_subjects(source.text)):
             matches = candidates
     if not matches and pattern is dict(ACTION_PATTERNS)["test_verify"]:
-        governor = governed_test_action(text)
+        governor = source.governed_test_action()
         if governor is not None:
             matches = [governor]
     return matches
@@ -5725,691 +5729,24 @@ def _action_label(action: dict[str, str]) -> str:
     return ACTION_PROFILE_LABELS.get(semantic, semantic.replace("_", " "))
 
 
-# Phase 4 authorization statements: one root-user sentence in the current
-# work unit ("打 tag v1.2.3", "提交并推送", "发布 release v1") authorizes the
-# SEMANTIC action. Structured hints are extracted only from the same
-# statement; repository/branch/upstream/commit targets are resolved from
-# the unique structured task state at execution time (the user never has
-# to restate remotes, SHAs, or refspecs).
-AUTH_CLAUSE_SPLIT_RE = re.compile(r"[。！？；;\n]|,|，|\.(?=\s|$)")
-_AUTH_VERSION_RE = re.compile(VERSION_PATTERN)
-_AUTH_COMMIT_SHA_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])", re.I)
-_AUTH_REMOTE_URL_RE = re.compile(r"(?:https?://|git@)[^\s，。；;]+", re.I)
-_AUTH_REF_TOKEN = r"[^\s，。；;,]+"
-_AUTH_REF_TARGET_RULES = (
-    (
-        "refspec",
-        re.compile(rf"refs/heads/(?P<ref>{_AUTH_REF_TOKEN})", re.I),
-    ),
-    (
-        "named_prefix",
-        re.compile(
-            rf"\b(?P<remote>origin|upstream)\b(?:\s*的\s*|\s+)"
-            rf"branch(?:es)?\s+(?P<ref>{_AUTH_REF_TOKEN})",
-            re.I,
-        ),
-    ),
-    (
-        "named_postfix",
-        re.compile(
-            rf"\b(?P<remote>origin|upstream)\b(?:\s*的\s*|\s+)"
-            rf"(?P<ref>{_AUTH_REF_TOKEN})\s+branch(?:es)?\b",
-            re.I,
-        ),
-    ),
-    (
-        "reverse_prefix",
-        re.compile(
-            rf"\bbranch(?:es)?\s+(?P<ref>{_AUTH_REF_TOKEN})\s+to\s+"
-            rf"\b(?P<remote>origin|upstream)\b",
-            re.I,
-        ),
-    ),
-    (
-        "reverse_postfix",
-        re.compile(
-            rf"(?P<ref>{_AUTH_REF_TOKEN})\s+branch(?:es)?\s+to\s+"
-            rf"\b(?P<remote>origin|upstream)\b",
-            re.I,
-        ),
-    ),
-    (
-        "named_cn_prefix",
-        re.compile(
-            rf"\b(?P<remote>origin|upstream)\b\s*(?:的\s*)?"
-            rf"分支\s*(?P<ref>{_AUTH_REF_TOKEN})",
-            re.I,
-        ),
-    ),
-    (
-        "named_cn_postfix",
-        re.compile(
-            rf"\b(?P<remote>origin|upstream)\b\s*(?:的\s*)?"
-            rf"(?P<ref>{_AUTH_REF_TOKEN})\s*(?:远程)?分支",
-            re.I,
-        ),
-    ),
-    (
-        "reverse_cn_prefix",
-        re.compile(
-            rf"分支\s*(?P<ref>{_AUTH_REF_TOKEN})\s*(?:到|至)\s*"
-            rf"\b(?P<remote>origin|upstream)\b",
-            re.I,
-        ),
-    ),
-    (
-        "reverse_cn_postfix",
-        re.compile(
-            rf"(?P<ref>{_AUTH_REF_TOKEN})\s*(?:远程)?分支\s*(?:到|至)\s*"
-            rf"\b(?P<remote>origin|upstream)\b",
-            re.I,
-        ),
-    ),
-    (
-        "branch_prefix",
-        re.compile(
-            rf"\bbranch(?:es)?\s+(?P<ref>{_AUTH_REF_TOKEN})",
-            re.I,
-        ),
-    ),
-    (
-        "branch_cn_prefix",
-        re.compile(rf"分支\s*(?P<ref>{_AUTH_REF_TOKEN})", re.I),
-    ),
-    (
-        "connector_postfix",
-        re.compile(
-            rf"\b(?:and|or)\s+(?P<ref>{_AUTH_REF_TOKEN})"
-            rf"\s+branch(?:es)?\b",
-            re.I,
-        ),
-    ),
-    (
-        "connector_cn_postfix",
-        re.compile(
-            rf"(?:和|或)\s*(?P<ref>{_AUTH_REF_TOKEN})\s*(?:远程)?分支",
-            re.I,
-        ),
-    ),
-    (
-        "branch_prefix",
-        re.compile(
-            rf"\bbranch(?:es)?\s+(?P<ref>{_AUTH_REF_TOKEN})",
-            re.I,
-        ),
-    ),
-    (
-        "branch_cn_prefix",
-        re.compile(rf"分支\s*(?P<ref>{_AUTH_REF_TOKEN})", re.I),
-    ),
-    (
-        "connector_postfix",
-        re.compile(
-            rf"\b(?:and|or)\s+(?P<ref>{_AUTH_REF_TOKEN})"
-            rf"\s+branch(?:es)?\b",
-            re.I,
-        ),
-    ),
-    (
-        "connector_cn_postfix",
-        re.compile(
-            rf"(?:和|或)\s*(?P<ref>{_AUTH_REF_TOKEN})\s*(?:远程)?分支",
-            re.I,
-        ),
-    ),
-    (
-        "bare_named",
-        re.compile(
-            rf"\b(?P<remote>origin|upstream)\b(?:\s*的\s*|\s+)"
-            rf"(?P<ref>{_AUTH_REF_TOKEN})",
-            re.I,
-        ),
-    ),
-    (
-        "bare_reverse",
-        re.compile(
-            rf"(?P<ref>{_AUTH_REF_TOKEN})\s+to\s+"
-            rf"\b(?P<remote>origin|upstream)\b",
-            re.I,
-        ),
-    ),
-    (
-        "bare_reverse",
-        re.compile(
-            rf"(?P<ref>{_AUTH_REF_TOKEN})\s*(?:到|至)\s*"
-            rf"\b(?P<remote>origin|upstream)\b",
-            re.I,
-        ),
-    ),
-)
-_AUTH_REF_SYNTAX_RE = re.compile(r"\bbranch(?:es)?\b|分支", re.I)
-_AUTH_NAMED_REMOTE_RE = re.compile(r"\b(origin|upstream)\b", re.I)
-_AUTH_REF_SYNTAX_RE = re.compile(r"\bbranch(?:es)?\b|分支", re.I)
-_AUTH_REF_STOPWORDS = frozenset(
-    {
-        "after",
-        "and",
-        "before",
-        "but",
-        "for",
-        "or",
-        "then",
-        "to",
-        "with",
-        "分支",
-        "并",
-        "和",
-        "或",
-        "然后",
-        "的",
-    }
-)
+@lru_cache(maxsize=1)
+def _legacy_statement_parser() -> Any:
+    """Load only the local, pure compatibility grammar on its first request."""
+    import importlib.util
 
-# Bare negation prefixes immediately before an action phrase ("不创建 tag",
-# "never push") mark that match as a prohibition; the shared schema-8
-# clause-negation regex does not cover them.
-_AUTH_LOCAL_NEGATION_RE = re.compile(r"(?:不要|不|没|别|勿|禁|never|not)\s*$", re.I)
-# FAM-AUTH-STATEMENT-TARGET-HINTS: deletion semantics anywhere in a clause
-# govern a bare "tag <version>" reference — it names an existing tag to
-# remove, never a creation authorization. Position-independent: the deletion
-# verb may sit before or after the target, with qualifiers in between.
-_AUTH_DELETE_SEMANTICS_RE = re.compile(r"删除|移除|删掉|\b(?:delet|remov|drop)\w*", re.I)
-# Canonical intent/target projection: a "tag <version>" reference is
-# attributed to the NEAREST preceding intent token (creation or deletion);
-# with no preceding intent, a clause carrying deletion semantics is deletion
-# context (fail closed), and otherwise the bare reference is an imperative
-# creation ("git tag v9.9.9", "tag v1.2.3 on this repo").
-_AUTH_CREATE_VERB_RE = re.compile(r"创建|打|\b(?:create|make|add)\b", re.I)
-_AUTH_TAG_REF_RES = (
-    re.compile(rf"(?:tags?|标签)\s+({VERSION_PATTERN})", re.I),
-    re.compile(rf"({VERSION_PATTERN})\s+(?:release\s+)?tags?\b", re.I),
-)
-_AUTH_RELEASE_REF_RES = (
-    re.compile(rf"\breleases?\s+({VERSION_PATTERN})", re.I),
-    re.compile(rf"({VERSION_PATTERN})\s+releases?\b(?!\s+tags?\b)", re.I),
-    re.compile(rf"发布\s*({VERSION_PATTERN})", re.I),
-)
-_AUTH_TAG_DELETE_COMMAND_RE = re.compile(
-    rf"\bgit\s+tags?\s+(?:-[dD]|--delete)\s+({VERSION_PATTERN})", re.I
-)
-_AUTH_TOOL_RE = re.compile(r"\b(npm|cargo|gem|twine|docker|pypi)\b", re.I)
-_AUTH_PACKAGE_SPEC_RE = re.compile(
-    r"([A-Za-z0-9@/._-]+)@(" + VERSION_PATTERN + r")"
-)
-# P1-F: a docker image reference NAME[:TAG] (optional registry host
-# component) names the exact pushed package + version.
-_AUTH_IMAGE_SPEC_RE = re.compile(
-    r"(?<![\w@./-])([\w][\w./-]*):(" + VERSION_PATTERN + r")"
-)
-# A publish source/path hint: a relative path with a separator, or a
-# tarball filename. URLs are remotes, never sources.
-_AUTH_SOURCE_HINT_RE = re.compile(
-    r"(?:\.{1,2}/|(?=[\w.-]*/))[\w@./-]*[\w-]|"
-    r"[\w.-]+\.(?:tgz|tar\.gz)",
-    re.I,
-)
-
-
-def _auth_hint_add(hints: dict[str, list[str]], key: str, value: str) -> None:
-    """Append one ordered statement hint, deduplicated and bounded; the
-    snapshot builders slice their candidate dimensions from these lists."""
-    values = hints.setdefault(key, [])
-    if value and value not in values and len(values) < 4:
-        values.append(value)
-
-
-def _auth_ref_hints(
-    clause: str,
-) -> tuple[list[str], bool, list[tuple[int, int]]]:
-    """Project ref targets by grammar position and return owned ref spans.
-
-    Explicit grammar wins over overlapping bare adjacency. Owned spans let
-    named-remote discovery exclude a legal ref whose value is itself origin
-    or upstream without banning either branch name.
-    """
-    matches: list[tuple[int, int, int, str, str, tuple[int, int]]] = []
-    for priority, (kind, pattern) in enumerate(_AUTH_REF_TARGET_RULES):
-        for match in pattern.finditer(clause):
-            matches.append(
-                (
-                    priority,
-                    match.start(),
-                    match.end(),
-                    kind,
-                    match.group("ref"),
-                    match.span("ref"),
-                )
-            )
-    refs: list[str] = []
-    invalid = False
-    owned_match_spans: list[tuple[int, int]] = []
-    ref_spans: list[tuple[int, int]] = []
-    for _priority, start, end, kind, candidate, ref_span in sorted(matches):
-        if any(
-            start < owned_end and owned_start < end
-            for owned_start, owned_end in owned_match_spans
-        ):
-            continue
-        folded = candidate.casefold()
-        if kind == "named_prefix" and folded == "to":
-            continue
-        if kind in {"named_postfix", "named_cn_postfix"} and (
-            folded in _AUTH_REF_STOPWORDS
-        ):
-            continue
-        if kind in {"reverse_postfix", "reverse_cn_postfix"} and (
-            (folded == "push" and start == 0)
-            or (candidate.endswith("推送") and start == 0)
-        ):
-            invalid = True
-            owned_match_spans.append((start, end))
-            ref_spans.append(ref_span)
-            continue
-        if kind == "bare_reverse" and (
-            folded == "push" or candidate.endswith("推送")
-        ):
-            continue
-        if kind.startswith("bare") and (
-            folded in {"branch", "branches"} or candidate.endswith("分支")
-        ):
-            invalid = True
-            owned_match_spans.append((start, end))
-            ref_spans.append(ref_span)
-            continue
-        if kind.startswith("bare") and folded in _AUTH_REF_STOPWORDS:
-            continue
-        owned_match_spans.append((start, end))
-        ref_spans.append(ref_span)
-        normalized = _normalize_auth_ref(candidate)
-        if normalized:
-            if normalized not in refs:
-                refs.append(normalized)
-            continue
-        invalid = True
-    if any(
-        not any(
-            owned_start <= match.start() and match.end() <= owned_end
-            for owned_start, owned_end in owned_match_spans
-        )
-        for match in _AUTH_REF_SYNTAX_RE.finditer(clause)
-    ):
-        invalid = True
-    return refs[:4], invalid, ref_spans
-
-
-def _auth_source_hints(clause: str) -> list[str]:
-    """Ordered publish-source hints from one clause: relative paths with a
-    separator and distribution filenames. URLs (http/https/git@) are
-    remotes, never sources."""
-    found: list[str] = []
-    for match in _AUTH_SOURCE_HINT_RE.finditer(clause):
-        token = match.group(0)
-        if "://" in token:
-            continue
-        prefix = clause[: match.start()]
-        if prefix.endswith("://") or prefix.endswith("git@"):
-            continue
-        if token not in found:
-            found.append(token)
-    return found[:4]
-
-
-def _auth_tag_creation_versions(clause: str) -> list[str]:
-    """Project version spans owned by tag-creation intent in one clause.
-
-    Every version is classified once from structured neighbouring spans.
-    Release references and ``git tag -d/--delete`` are typed first, then the
-    remaining tag-shaped or continuation versions are assigned to the nearest
-    explicit create/delete intent.  Equal-distance conflicting intent is
-    unresolved and therefore omitted (fail closed).  With no explicit intent,
-    an actual ``tag <version>`` reference is the bare imperative creation form.
-    """
-    versions = list(_AUTH_VERSION_RE.finditer(clause))
-    if not versions:
-        return []
-    tag_refs = [
-        match
-        for pattern in _AUTH_TAG_REF_RES
-        for match in pattern.finditer(clause)
-    ]
-    release_refs = [
-        match
-        for pattern in _AUTH_RELEASE_REF_RES
-        for match in pattern.finditer(clause)
-    ]
-    delete_commands = list(_AUTH_TAG_DELETE_COMMAND_RE.finditer(clause))
-    intents = [
-        (match.start(), match.end(), "delete")
-        for match in _AUTH_DELETE_SEMANTICS_RE.finditer(clause)
-    ]
-    intents.extend(
-        (match.start(), match.end(), "delete") for match in delete_commands
+    spec = importlib.util.spec_from_file_location(
+        "cg_legacy_statement", Path(__file__).resolve().with_name("cg_legacy_statement.py")
     )
-    intents.extend(
-        (match.start(), match.end(), "create")
-        for match in _AUTH_CREATE_VERB_RE.finditer(clause)
-    )
-
-    def _contains(matches: list[re.Match[str]], start: int) -> bool:
-        return any(match.start() <= start < match.end() for match in matches)
-
-    def _intent_for(start: int, end: int) -> str | None:
-        preceding: list[tuple[int, str]] = []
-        following: list[tuple[int, str]] = []
-        for intent_start, intent_end, kind in intents:
-            if intent_end <= start:
-                preceding.append((start - intent_end, kind))
-            elif end <= intent_start:
-                following.append((intent_start - end, kind))
-            else:
-                preceding.append((0, kind))
-        # Natural imperative ownership is left-to-right.  A following intent
-        # is consulted only for target-first forms such as "tag v1 删掉".
-        ranked = preceding or following
-        if not ranked:
-            return None
-        nearest = min(distance for distance, _ in ranked)
-        kinds = {kind for distance, kind in ranked if distance == nearest}
-        return kinds.pop() if len(kinds) == 1 else "unresolved"
-
-    projected: list[str] = []
-    has_tag_reference = bool(tag_refs)
-    has_explicit_tag_creation = any(
-        pattern.search(clause) is not None
-        for action, pattern in AUTH_STATEMENT_PATTERNS
-        if action == "tag"
-    )
-    for match in versions:
-        start, end = match.span()
-        value = match.group(0)
-        if _contains(delete_commands, start) or _contains(release_refs, start):
-            continue
-        is_tag_reference = _contains(tag_refs, start)
-        # An otherwise untyped version can continue an explicit tag target
-        # list ("tag v1.2.3 and v1.2.4").  It must not manufacture a tag
-        # action from an unrelated version such as a release candidate.
-        if not is_tag_reference and not (has_tag_reference or has_explicit_tag_creation):
-            continue
-        intent = _intent_for(start, end)
-        if intent == "delete" or intent == "unresolved":
-            continue
-        if intent is None and not is_tag_reference:
-            continue
-        if value not in projected:
-            projected.append(value)
-    return projected[:4]
-
-
-AUTH_STATEMENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        "force_push",
-        re.compile(r"\bforce(?:[- ]?push)?\b|强制推送", re.I),
-    ),
-    (
-        "tag",
-        re.compile(
-            r"(?:创建|打).{0,16}tags?\b"
-            r"|(?:创建|打).{0,6}标签"
-            r"|(?:create|make|add)\s+(?:a\s+|an\s+)?(?:release\s+)?tags?\b",
-            re.I,
-        ),
-    ),
-    (
-        "tag_push",
-        re.compile(
-            r"\bpush\b.{0,24}tags?\b|tags?\b.{0,24}\bpush\b"
-            r"|推送.{0,12}tags?\b|tags?\b.{0,12}推送",
-            re.I,
-        ),
-    ),
-    (
-        "push",
-        re.compile(r"\bpush\b|推送", re.I),
-    ),
-    (
-        "release",
-        re.compile(
-            r"创建.{0,12}release|发布.{0,12}release"
-            r"|发布.{0,4}v?\d|(?:create|publish|cut)\s+(?:a\s+)?(?:the\s+)?release\b"
-            r"|\brelease\s+v?\d",
-            re.I,
-        ),
-    ),
-    (
-        "release_delete",
-        re.compile(r"删除.{0,20}release|delete.{0,20}release", re.I),
-    ),
-    (
-        "unpublish",
-        re.compile(r"\bunpublish\b|取消发布|撤销发布|撤回发布", re.I),
-    ),
-    (
-        "yank",
-        re.compile(r"\byank\b", re.I),
-    ),
-    (
-        "deprecate",
-        re.compile(r"\bdeprecate\b|废弃", re.I),
-    ),
-    (
-        "publish",
-        re.compile(
-            r"\b(?:npm\s+publish|cargo\s+publish|twine\s+upload|gem\s+push|docker\s+push)\b"
-            r"|(?<!撤销)(?<!取消)(?<!撤回)发布[^.。；;，,\n]{0,10}(?:包|package|release)"
-            r"|(?<!撤销)(?<!取消)(?<!撤回)发布[^.。；;，,\n]{0,4}v?\d"
-            r"|(?<!un)\bpublish.{0,20}package",
-            re.I,
-        ),
-    ),
-    (
-        "remote_branch_delete",
-        re.compile(
-            r"删除.{0,24}远程分支|delete.{0,24}remote\s+branch",
-            re.I,
-        ),
-    ),
-    (
-        "commit",
-        re.compile(r"\bcommit\b|提交", re.I),
-    ),
-)
-
-
-def _auth_commit_reference_only(clause: str, match: re.Match[str]) -> bool:
-    """Return whether ``commit``/``提交`` names the object being pushed.
-
-    A re-authorization such as "push the current commit" or
-    "把当前候选提交 <SHA> 推送到 ..." names an existing Git object.  It must
-    not create a pending future-commit transition.  Imperatives such as
-    "commit owned.txt and push" remain commit actions.
-    """
-    before = clause[: match.start()]
-    after = clause[match.end() :]
-    push_before = re.search(r"(?:\bpush\b|推送)[^。；;，,]*$", before, re.I)
-    noun_modifier = re.search(
-        r"(?:当前|现有|候选|目标|这个|该|上述)(?:的)?(?:候选)?\s*$"
-        r"|\b(?:current|existing|candidate|target|this|that|the)\s+"
-        r"(?:candidate\s+)?$",
-        before,
-        re.I,
-    )
-    sha_then_push = re.match(
-        r"\s*(?:sha(?:-?1)?\s*)?[0-9a-f]{40}\b[^。；;，,]*(?:\bpush\b|推送)",
-        after,
-        re.I,
-    )
-    return bool(
-        push_before
-        or (noun_modifier and re.search(r"\bpush\b|推送", clause, re.I))
-        or sha_then_push
-    )
+    if spec is None or spec.loader is None:
+        raise ImportError("legacy authorization grammar unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.StatementParser(VERSION_PATTERN, CLAUSE_NEGATION_RE, _normalize_auth_ref)
 
 
 def parse_authorization_statement(text: str) -> dict[str, Any] | None:
-    """Pure: one requirement text → one structured authorization statement.
-
-    Negated clauses never authorize. The returned record carries the
-    semantic actions and the statement's own structured target hints as
-    ORDERED LISTS (tags, versions, remotes, refs): a statement naming two
-    versions yields two candidates, which is the ask-once path, never a
-    silent first-wins bind. Statements are matched per clause so a trailing
-    prohibition ("但不要强制推送") cannot poison the authorized clause and
-    an authorization cannot leak into a prohibition.
-    """
-    actions: list[str] = []
-    hints: dict[str, list[str]] = {}
-    tag_creation_versions_all: list[str] = []
-    non_tag_versions_all: list[str] = []
-    for clause in AUTH_CLAUSE_SPLIT_RE.split(str(text or "")):
-        if not clause.strip() or CLAUSE_NEGATION_RE.search(clause):
-            continue
-        versions_in_clause = [m.group(0) for m in _AUTH_VERSION_RE.finditer(clause)]
-        # FAM-AUTH-STATEMENT-TARGET-HINTS: canonical span projection owns tag
-        # targets before the action vocabulary is flattened.  This prevents
-        # delete targets and sibling-action versions from entering tag hints.
-        clause_tag_versions = _auth_tag_creation_versions(clause)
-        clause_non_tag_versions: list[str] = []
-        for action, pattern in AUTH_STATEMENT_PATTERNS:
-            matched = pattern.search(clause)
-            if matched is None:
-                continue
-            if action == "commit" and _auth_commit_reference_only(clause, matched):
-                continue
-            matched_prefix = clause[: matched.start()]
-            if _AUTH_LOCAL_NEGATION_RE.search(matched_prefix):
-                # The negation directly prefixes this action phrase: the
-                # clause prohibits exactly this action.
-                continue
-            if action not in actions:
-                actions.append(action)
-            version_relevant = action in {
-                "tag", "tag_push", "release", "release_delete", "publish",
-                "unpublish", "yank", "deprecate",
-            }
-            if version_relevant:
-                if action in {"tag", "tag_push"}:
-                    versions_for_action = clause_tag_versions
-                else:
-                    # Versions projected onto a sibling tag intent do not
-                    # also become release/package versions merely because
-                    # both actions share a clause. If every value is shared,
-                    # retain the compatible fallback identity.
-                    versions_for_action = [
-                        version for version in versions_in_clause
-                        if version not in clause_tag_versions
-                    ] or versions_in_clause
-                for version in versions_for_action:
-                    if action in {"tag", "tag_push"}:
-                        _auth_hint_add(hints, "tags", version)
-                    elif version not in clause_non_tag_versions:
-                        clause_non_tag_versions.append(version)
-            ref_hints, invalid_ref, ref_spans = _auth_ref_hints(clause)
-            for ref in ref_hints:
-                _auth_hint_add(hints, "refs", ref)
-            if invalid_ref:
-                hints["invalid_refs"] = ["true"]
-            remote_url_matches = list(_AUTH_REMOTE_URL_RE.finditer(clause))
-            for match in remote_url_matches:
-                _auth_hint_add(hints, "remotes", match.group(0))
-            for named in _AUTH_NAMED_REMOTE_RE.finditer(clause):
-                if any(
-                    start <= named.start() and named.end() <= end
-                    for start, end in ref_spans
-                ):
-                    continue
-                if any(
-                    match.start() <= named.start()
-                    and named.end() <= match.end()
-                    for match in remote_url_matches
-                ):
-                    continue
-                _auth_hint_add(hints, "remotes", named.group(1).lower())
-            named_tools = {
-                match.group(1).lower()
-                for match in _AUTH_TOOL_RE.finditer(clause)
-            }
-            for tool_name in sorted(named_tools):
-                _auth_hint_add(hints, "tools", tool_name)
-            for spec in _AUTH_PACKAGE_SPEC_RE.finditer(clause):
-                _auth_hint_add(hints, "packages", spec.group(1))
-                _auth_hint_add(hints, "versions", spec.group(2))
-            if "docker" in named_tools:
-                # P1-F: a docker image reference names the exact package +
-                # version; a registry host component re-splits in the
-                # target projection.
-                for match in _AUTH_IMAGE_SPEC_RE.finditer(clause):
-                    _auth_hint_add(hints, "packages", match.group(1))
-                    _auth_hint_add(hints, "versions", match.group(2))
-            if action == "publish":
-                # P1-E recovery reachability: an explicitly stated
-                # source/path/tarball hint binds at adoption time.
-                for source in _auth_source_hints(clause):
-                    _auth_hint_add(hints, "sources", source)
-            if action in {"push", "force_push", "tag", "release"}:
-                for commit_sha in _AUTH_COMMIT_SHA_RE.finditer(clause):
-                    _auth_hint_add(hints, "commits", commit_sha.group(0).lower())
-        for version in clause_tag_versions:
-            if version not in tag_creation_versions_all:
-                tag_creation_versions_all.append(version)
-        for version in clause_non_tag_versions:
-            if version not in non_tag_versions_all:
-                non_tag_versions_all.append(version)
-    # FAM-AUTH-STATEMENT-TARGET-HINTS: a bare imperative reference ("git tag
-    # v9.9.9", "tag v1.2.3 on this repo") authorizes the tag action even
-    # without a creation verb; attributed deletion references never reach
-    # this list.
-    if tag_creation_versions_all and "tag" not in actions:
-        actions.append("tag")
-    if "tag" in actions:
-        for version in tag_creation_versions_all:
-            _auth_hint_add(hints, "tags", version)
-    # ``versions`` is the release/package identity dimension.  When a
-    # statement contains a sibling version-bearing action, only that action's
-    # versions enter it; otherwise the tag version remains the compatible
-    # single-action fallback.
-    version_sibling_actions = [
-        action for action in actions
-        if action in {"release", "release_delete", "publish", "unpublish", "yank", "deprecate"}
-    ]
-    for version in (
-        non_tag_versions_all if version_sibling_actions else tag_creation_versions_all
-    ):
-        _auth_hint_add(hints, "versions", version)
-    # FAM-AUTH-STATEMENT-TARGET-HINTS: when the statement recognizes
-    # exactly one version-relevant action, versions named in the other
-    # non-negated clauses belong to that same authorization statement
-    # ("创建这个 tag，目标 v9.9.9"). With several version-relevant
-    # actions each clause keeps its own attribution. Negated clauses never
-    # contribute (they were skipped above). This runs once after the full
-    # clause scan so the action set is complete.
-    version_relevant_actions = [a for a in actions if a in {
-        "tag", "tag_push", "release", "release_delete", "publish",
-        "unpublish", "yank", "deprecate",
-    }]
-    primary_action = version_relevant_actions[0] if version_relevant_actions else None
-    primary_has_target = bool(
-        hints.get("tags")
-        if primary_action in {"tag", "tag_push"}
-        else hints.get("versions")
-    )
-    if len(version_relevant_actions) == 1 and not primary_has_target:
-        primary = version_relevant_actions[0]
-        for clause in AUTH_CLAUSE_SPLIT_RE.split(str(text or "")):
-            if not clause.strip() or CLAUSE_NEGATION_RE.search(clause):
-                continue
-            if _AUTH_DELETE_SEMANTICS_RE.search(clause):
-                # A deletion-intent clause names a removal subject, never a
-                # second creation candidate ("创建 tag v1.2.3，然后删除旧
-                # tag v0.9" binds exactly v1.2.3).
-                continue
-            clause_versions = [m.group(0) for m in _AUTH_VERSION_RE.finditer(clause)]
-            for version in clause_versions:
-                if primary in {"tag", "tag_push"}:
-                    _auth_hint_add(hints, "tags", version)
-                _auth_hint_add(hints, "versions", version)
-    if not actions:
-        return None
-    return {"actions": actions, "hints": hints}
+    """Parse legacy hints without granting authority or modifying a session."""
+    return _legacy_statement_parser().parse(text)
 
 
 def _normalize_auth_ref(ref: Any) -> str:
@@ -9065,32 +8402,50 @@ _INFORMATION_EN_HEAD = (
     r"(?:explain|describe|summari[sz]e|outline|overview|list|compare|analy[sz]e|"
     r"illustrate|walk\s+me\s+through|tell\s+me\s+about)"
 )
-_INFORMATION_HOW = (
-    rf"(?:(?:如何|怎样|怎么)\s*(?:运行|执行|修改|配置|发布|部署|验证|测试|安装|重启)\s*"
-    rf"{_INFORMATION_TOPIC}|how\s+(?:to|do\s+(?:i|we|you))\s+"
-    rf"(?:run|execute|modify|configure|publish|deploy|verify|test|install|restart)\s+{_INFORMATION_TOPIC})"
+_INFORMATION_HOW_PREFIX = (
+    r"(?:(?:如何|怎样|怎么)\s*(?:运行|执行|修改|配置|发布|部署|验证|测试|安装|重启)\s*"
+    r"|how\s+(?:to|do\s+(?:i|we|you))\s+"
+    r"(?:run|execute|modify|configure|publish|deploy|verify|test|install|restart)\s+)"
 )
-# These large fixed grammars are only used to verify an informational
-# request or tutorial. Let re compile each on first use. A tool result or
-# cold diagnostic read should not pay to compile either grammar.
-_INFORMATION_CLAUSE_PATTERN = (
-    rf"(?:{_INFORMATION_ZH_HEAD}(?:一下)?\s*(?:{_INFORMATION_HOW}|{_INFORMATION_TOPIC})"
-    rf"|{_INFORMATION_ZH_HEAD}(?:一下)?{_INFORMATION_ZH_TOPIC}怎么跑"
-    rf"|{_INFORMATION_EN_HEAD}\s+(?:{_INFORMATION_HOW}|{_INFORMATION_TOPIC})"
-    rf"|{_INFORMATION_HOW}"
-    rf"|{_INFORMATION_ZH_TOPIC}(?:是做什么的|是什么|怎么跑|如何运行|怎样运行|有没有测试覆盖)"
-    rf"|{_INFORMATION_ZH_TOPIC}(?:里|中)?有什么(?:内容)?"
-    rf"|{_INFORMATION_TOPIC}\s*是{_INFORMATION_ZH_TOPIC}吗"
-    rf"|(?:what\s+(?:is|are)|where\s+(?:is|are)|why)\s+{_INFORMATION_EN_TOPIC}"
-    rf"|how\s+(?:does|do)\s+{_INFORMATION_EN_TOPIC}\s+work"
-    rf"|what\s+(?:does|do)\s+{_INFORMATION_EN_TOPIC}\s+do"
-    rf"|{_INFORMATION_ZH_TOPIC}(?:在哪里|在哪|(?:如何|怎样|怎么)(?:工作|运作))"
-    rf"|when\s+(?:does|do)\s+{_INFORMATION_EN_TOPIC}\s+run"
-    rf"|which\s+version\s+supports\s+{_INFORMATION_TOPIC}"
-    rf"|哪个版本支持\s*{_INFORMATION_TOPIC}|什么时候运行\s*{_INFORMATION_TOPIC}"
-    rf"|(?:{_INFORMATION_ZH_HEAD}(?:一下)?)?有没有漏洞"
+# Keep the required operator and its operand in one rule. The cheap check
+# uses the same operator as the full match, so it cannot drift into a
+# separate list of keywords. Most work requests never compile a topic.
+_INFORMATION_PREFIX_FORMS = (
+    (rf"(?:{_INFORMATION_ZH_HEAD}(?:一下)?\s*|{_INFORMATION_EN_HEAD}\s+)",
+     rf"(?:{_INFORMATION_HOW_PREFIX})?{_INFORMATION_TOPIC}"),
+    (rf"{_INFORMATION_ZH_HEAD}(?:一下)?", rf"{_INFORMATION_ZH_TOPIC}怎么跑"),
+    (_INFORMATION_HOW_PREFIX, _INFORMATION_TOPIC),
+    (r"(?:what\s+(?:is|are)|where\s+(?:is|are)|why)\s+", _INFORMATION_EN_TOPIC),
+    (r"how\s+(?:does|do)\s+", rf"{_INFORMATION_EN_TOPIC}\s+work"),
+    (r"what\s+(?:does|do)\s+", rf"{_INFORMATION_EN_TOPIC}\s+do"),
+    (r"when\s+(?:does|do)\s+", rf"{_INFORMATION_EN_TOPIC}\s+run"),
+    (r"(?:which\s+version\s+supports\s+|哪个版本支持\s*|什么时候运行\s*)", _INFORMATION_TOPIC),
+)
+_INFORMATION_SUFFIX_FORMS = (
+    (_INFORMATION_ZH_TOPIC,
+     r"(?:是做什么的|是什么|怎么跑|如何运行|怎样运行|有没有测试覆盖|(?:里|中)?有什么(?:内容)?"
+     r"|在哪里|在哪|(?:如何|怎样|怎么)(?:工作|运作))"),
+    (rf"{_INFORMATION_TOPIC}\s*是{_INFORMATION_ZH_TOPIC}", r"吗"),
+)
+_INFORMATION_FIXED_FORMS = (
+    rf"(?:(?:{_INFORMATION_ZH_HEAD}(?:一下)?)?有没有漏洞"
     rf"|{_INFORMATION_ZH_HEAD}(?:一下)?(?:到时候)?(?:如何|怎样|怎么)(?:比较|观察|判定))"
 )
+
+
+def _information_clause(body: str) -> bool:
+    """Only a full, positive parse can classify a clause as informational."""
+    if re.fullmatch(_INFORMATION_FIXED_FORMS, body, re.I):
+        return True
+    for prefix, operand in _INFORMATION_PREFIX_FORMS:
+        if re.match(prefix, body, re.I) and re.fullmatch(prefix + operand, body, re.I):
+            return True
+    for operand, suffix in _INFORMATION_SUFFIX_FORMS:
+        if re.search(suffix + r"\Z", body, re.I) and re.fullmatch(operand + suffix, body, re.I):
+            return True
+    return False
+
+
 _INFORMATION_COORDINATION_RE = re.compile(
     r"[\n。！？!?；;，,]+|\b(?:and|then|also|but)\b|然后|随后|并且|并|以及",
     re.IGNORECASE,
@@ -9130,6 +8485,8 @@ def _information_why_question(body: str) -> bool:
     the closed descriptive grammar above; anything else stays unknown and
     never closes on delivery.
     """
+    if "为什么" not in body and "为何" not in body:
+        return False
     for pattern in (
         rf"(?:{_INFORMATION_ZH_HEAD})(?:一下)?\s*({_INFORMATION_ZH_TOPIC})\s*(?:为什么|为何)(.*)$",
         rf"({_INFORMATION_ZH_TOPIC})\s*(?:为什么|为何)(.*)$",
@@ -9178,13 +8535,13 @@ def _reply_only_request_shape(text: str) -> bool:
             continue
         if not subsequent and _information_why_question(body):
             continue
-        if re.fullmatch(_INFORMATION_CLAUSE_PATTERN, body, re.IGNORECASE):
+        if _information_clause(body):
             continue
         # Coordinated topic lists inherit only the information operator from
         # a complete earlier clause, never an arbitrary fragment or action.
-        if (index and re.fullmatch(_INFORMATION_TOPIC, body, re.I)
-                and re.match(r"(?:这个|那个|主要|核心|实现的|部署的|发布的)|"
-                             r"(?:the|its|their|our|your)\s+", body, re.I)):
+        if (index and re.match(r"(?:这个|那个|主要|核心|实现的|部署的|发布的)|"
+                               r"(?:the|its|their|our|your)\s+", body, re.I)
+                and re.fullmatch(_INFORMATION_TOPIC, body, re.I)):
             continue
         return False
     return True
@@ -9265,7 +8622,7 @@ def _action_clause_time_state(
         return "denied"
     if DEFERRED_ACTION_CLAUSE_RE.search(view):
         return "future_observation"
-    if _root_action_condition(clause, action) is not None:
+    if _root_action_condition(clause, action, _context=_context) is not None:
         return "waiting"
     return "current"
 
@@ -11330,7 +10687,7 @@ def _action_authorization(category: str, scope: dict[str, Any]) -> str:
 
 
 def _root_action_condition(
-    source: str, action_match: re.Match[str]
+    source: str, action_match: re.Match[str], *, _context: "EvaluationContext | None" = None,
 ) -> tuple[str, str] | None:
     """A source-bound unmet antecedent before an action, not a reply wait.
 
@@ -11339,7 +10696,8 @@ def _root_action_condition(
     pending. These forms describe clause structure, not named incident words.
     """
     prefix = source[:action_match.start()].strip()
-    semantic_source = instruction_text(source)
+    semantic_source = (_context.instruction_view(source) if _context is not None
+                       else instruction_text(source))
     # The category token can be a trailing object noun (for example the word
     # ``test`` in a named test object).  Recover a leading antecedent from the
     # whole sourced clause rather than assuming the token immediately follows
@@ -11923,32 +11281,6 @@ def _literal_old_file_context(clause: str, target: str) -> bool:
     ))
 
 
-class _ParsedText:
-    """One lossless lexical parse bound to one exact source string.
-
-    The original string stays the sole authority. Fragments and both
-    position-preserving views are derived once per unchanged text; a changed
-    source can never reuse them because every entry is keyed by content.
-    """
-
-    __slots__ = ("text", "parts", "view", "flat_view")
-
-    def __init__(self, text: str) -> None:
-        self.text = text
-        self.parts = fragments(text)
-        self.view: str | None = None
-        self.flat_view: str | None = None
-
-    def instruction_view(self, *, preserve_newlines: bool) -> str:
-        if preserve_newlines:
-            if self.view is None:
-                self.view = instruction_text(self.text, preserve_newlines=True)
-            return self.view
-        if self.flat_view is None:
-            self.flat_view = instruction_text(self.text, preserve_newlines=False)
-        return self.flat_view
-
-
 class EvaluationContext:
     """Event-scoped reuse of pure computations within stable state phases.
 
@@ -12152,7 +11484,8 @@ class EvaluationContext:
         if cached is not None and cached[0] is pattern:
             return cached[2]
         self._count("action_matches_computed")
-        matches = action_matches(pattern, text)
+        source = self.parsed(text)
+        matches = _parsed_action_matches(pattern, source)
         if len(self._searches) < self._SEARCH_MEMO_LIMIT:
             # The retained key holds the source text; matches retain their
             # matched spans. Keys are part of the footprint (CGR-M1).
@@ -12161,6 +11494,15 @@ class EvaluationContext:
                 + sum(4 * len(match.group(0)) + 192 for match in matches)
                 + self._ENTRY_OVERHEAD
             )
+            # A finditer result retains its entire input. All hits here
+            # share one view, or a single fallback match owns a prefix.
+            # Charge a distinct input unless the parsed text reserves it.
+            if matches:
+                subject = matches[0].string
+                if subject is not text and (
+                    subject is not source.view or self._parsed.get(text) is not source
+                ):
+                    estimated += 64 + 4 * len(subject)
             if self._memo_admit("searches", key, estimated):
                 # Pin the pattern and text so an id can never be reused by the
                 # key; store an immutable snapshot so post-admission mutation
@@ -15238,12 +14580,13 @@ def _clause_operation(clause: str) -> str:
     # EVERY action span of a category is interpreted on its own, so a
     # historical mention never shadows a later current directive in the
     # same clause ("我已经修改 A，现在请你修改 B").
+    source = _ParsedText(clause)
     operations = [
         category for category, pattern in ACTION_PATTERNS
         if any(
             category not in PRIMARY_CLAUSE_ACTIONS
             or _clause_action_is_current(clause, hit)
-            for hit in action_matches(pattern, clause))
+            for hit in _parsed_action_matches(pattern, source))
     ]
     primary_actions = [
         operation for operation in operations if operation in PRIMARY_CLAUSE_ACTIONS
@@ -17929,6 +17272,24 @@ def feedback_summary(view: dict[str, Any]) -> str:
             + commentary_summary_text(view["commentary_observation"]))
 
 
+def _listed_recovery_items(rendered: str, current: set[str]) -> int:
+    """Count distinct IDs in retained rows without rescanning the packet per item."""
+    visible = set()
+    for line in rendered.split("\n"):
+        if line.startswith("- "):
+            item_id, marker, _rest = line[2:].partition(" [")
+            if marker and item_id in current:
+                visible.add(item_id)
+    # Preserve literal matching even for older identifiers that themselves
+    # contain a row delimiter. No ordinary item needs a dynamic pattern.
+    for item_id in current:
+        if ("\n" in item_id or " [" in item_id) and re.search(
+            r"(?m)^- " + re.escape(item_id) + r" \[", rendered
+        ):
+            visible.add(item_id)
+    return len(visible)
+
+
 def _pack_recovery_sections(sections: list[str], limit: int, current: set[str]) -> str:
     """Budget whole rows; never sever a prohibition, locator or release token."""
     scope = next(section for section in sections if section.startswith("## Current work scope"))
@@ -17974,8 +17335,7 @@ def _pack_recovery_sections(sections: list[str], limit: int, current: set[str]) 
             if section.startswith("## Unreleased wait conditions"):
                 wait_listed += len(selected)
     rendered = "\n\n".join(kept)
-    listed = sum(bool(re.search(r"(?m)^- " + re.escape(item_id) + r" \[", rendered))
-                 for item_id in current)
+    listed = _listed_recovery_items(rendered, current)
     mandatory[1] = re.sub(
         r"listed in this packet: \d+; unlisted: \d+",
         f"listed in this packet: {listed}; unlisted: {len(current) - listed}", mandatory[1],

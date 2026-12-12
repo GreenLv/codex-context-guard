@@ -75,6 +75,8 @@ REQUIRED_FILES = {
     "scripts/cg_actions.py",
     "scripts/cg_codex_adapter.py",
     "scripts/cg_hook.py",
+    "scripts/cg_instruction.py",
+    "scripts/cg_legacy_statement.py",
     "scripts/cg_protocol.py",
     "scripts/incident_corpus.py",
     "scripts/run_context_guard.sh",

@@ -23,6 +23,7 @@ record, and the statement survives verbatim as a pending requirement.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -37,6 +38,41 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import cg_actions  # noqa: E402
 import cg_authority  # noqa: E402
 import context_guard as cg  # noqa: E402
+
+
+class StatementLoadingTests(unittest.TestCase):
+    @staticmethod
+    def fresh_core():
+        spec = importlib.util.spec_from_file_location(
+            "cg_legacy_parser_test", ROOT / "scripts" / "context_guard.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_only_explicit_parse_loads_local_legacy_grammar(self):
+        core = self.fresh_core()
+        self.assertNotIn("AUTH_STATEMENT_PATTERNS", vars(core))
+        self.assertEqual(core._legacy_statement_parser.cache_info().currsize, 0)
+        self.assertEqual(core.dispatch({
+            "hook_event_name": "PreToolUse", "tool_name": "bash",
+            "tool_input": {"command": "echo hello"},
+        }), {})
+        self.assertEqual(core._legacy_statement_parser.cache_info().currsize, 0)
+        with mock.patch.dict(sys.modules, {"cg_legacy_statement": None}):
+            parsed = core.parse_authorization_statement("创建 tag v1.2.3")
+            self.assertEqual(parsed["actions"], ["tag"])
+            self.assertEqual(parsed["hints"]["tags"], ["v1.2.3"])
+            self.assertIsNone(core.parse_authorization_statement("不要创建 tag v1.2.3"))
+        self.assertEqual(core._legacy_statement_parser.cache_info().misses, 1)
+
+    def test_missing_parser_never_fabricates_a_positive_result(self):
+        core = self.fresh_core()
+        with mock.patch.object(importlib.util, "spec_from_file_location", return_value=None):
+            with self.assertRaises(ImportError):
+                core.parse_authorization_statement("create tag v1.2.3")
+        self.assertEqual(core._legacy_statement_parser.cache_info().currsize, 0)
+        self.assertIsNone(core.parse_authorization_statement("read a note"))
 
 
 class AuthorizationRefHintTests(unittest.TestCase):

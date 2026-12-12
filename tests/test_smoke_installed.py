@@ -22,6 +22,7 @@ RUNTIME = ROOT / "scripts" / "context_guard.py"
 REQUIRED_MODULES = [
     ROOT / "scripts" / "cg_commentary.py",
     ROOT / "scripts" / "cg_instruction.py",
+    ROOT / "scripts" / "cg_legacy_statement.py",
     ROOT / "scripts" / "cg_commit.py",
     ROOT / "scripts" / "cg_actions.py",
     ROOT / "scripts" / "cg_authority.py",
@@ -38,6 +39,48 @@ REQUIRED_MODULES = [
 
 
 class InstalledSmokeTests(unittest.TestCase):
+    def test_installed_check_cannot_borrow_checkout_siblings(self) -> None:
+        from scripts import smoke_installed as smoke
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            scripts = root / "installed tree" / "scripts"
+            scripts.mkdir(parents=True)
+            work = root / "unrelated"
+            work.mkdir()
+            env = dict(os.environ, PYTHONPATH=str(work))
+            runtime = scripts / "context_guard.py"
+            runtime.write_text(
+                "import cg_instruction\n"
+                "SCHEMA_VERSION = 13\nPROOF_PROTOCOL_VERSION = '1.0.0'\n"
+                "def validate_state_integrity(value):\n"
+                "    if value.get('ok') is not True: raise ValueError('bad state')\n"
+                "def execution_state_is_dormant(state): return True\n"
+                "def parse_authorization_statement(text):\n"
+                "    import cg_legacy_statement\n"
+                "    return {'actions': [cg_legacy_statement.name]}\n",
+                encoding="utf-8",
+            )
+            (work / "cg_instruction.py").write_text("source = 'other'\n", encoding="utf-8")
+            (work / "cg_legacy_statement.py").write_text("name = 'tag'\n", encoding="utf-8")
+            state = {"ok": True, "text": "检查🚀"}
+            with self.assertRaises(RuntimeError):
+                smoke.inspect_installed_state(runtime, state, env)
+            (scripts / "cg_instruction.py").write_text("source = 'own'\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                smoke.inspect_installed_state(runtime, state, env)
+            layer = scripts / "cg_legacy_statement.py"
+            layer.write_text("name = 'push'\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                smoke.inspect_installed_state(runtime, state, env)
+            layer.write_text("name = 'tag'\n", encoding="utf-8")
+            self.assertEqual(smoke.inspect_installed_state(runtime, state, env), {
+                "schema": 13, "proof_protocol": "1.0.0", "dormant": True,
+            })
+            with self.assertRaises(RuntimeError):
+                smoke.inspect_installed_state(runtime, {"ok": False}, env)
+            self.assertFalse(any(root.rglob("*.py[co]")))
+
     def test_smoke_failure_does_not_echo_arguments_or_child_output(self) -> None:
         from unittest import mock
 

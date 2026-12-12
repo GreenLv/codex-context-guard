@@ -115,6 +115,29 @@ class EvaluationContextTests(unittest.TestCase):
                 check.action_sources_of(text, "remote_push", item.get("execution_kind"))
                 self.assertFalse(check.source_excludes_basis(item_id, "remote_push"))
 
+    def test_recovery_counts_whole_visible_identifiers_exactly_once(self):
+        rendered = (
+            "## Retained\n- R001 [pending]\n- R001 [pending]\n- R0010 [pending]\n"
+            "quoted - A002 [pending]\n- U+.* [pending]\n- R004 missing bracket\n"
+            "- same [x [pending]\n- split\nline [pending]\n-   [pending]\n"
+            "- beta [pending]\u2028- A003 [pending]\n-  [pending]"
+        )
+        ids = {"R001", "R0010", "R00", "A002", "A003", "U+.*", "R004", "same",
+               "same [x", "split\nline", " ", "", "beta"}
+        for body in ("", rendered, rendered[:25], "- R001 [", "- R001 "):
+            for scoped in (ids, {"A002"}, {"R001", "U+.*"}, set()):
+                with self.subTest(body_len=len(body), scoped=len(scoped)):
+                    expected = sum(bool(cg.re.search(
+                        r"(?m)^- " + cg.re.escape(ident) + r" \[", body)) for ident in scoped)
+                    self.assertEqual(cg._listed_recovery_items(body, scoped), expected)
+
+    def test_recovery_does_not_search_an_entire_packet_per_normal_item(self):
+        ids = {f"A{i:04d}" for i in range(1000)}
+        rendered = "\n".join(f"- A{i:04d} [pending]" for i in range(0, 1000, 4))
+        with mock.patch.object(cg.re, "search", wraps=cg.re.search) as search:
+            self.assertEqual(cg._listed_recovery_items(rendered, ids), 250)
+        search.assert_not_called()
+
     def test_recovery_uses_one_proof_view_and_keeps_the_required_obligation(self):
         current = cg.current_scope_projection(self.state)["current_item_ids"]
         item = next(i for i in self.state["requirements"] if i["id"] in current)
@@ -257,6 +280,52 @@ class EvaluationContextTests(unittest.TestCase):
             _context=evaluation)
         self.assertNotEqual(third.get("target"), "polluted")
         self.assertNotEqual(third["core_projection"]["predicates"], {})
+
+    def test_each_retained_text_is_split_only_once_across_action_categories(self):
+        import cg_instruction
+        actions = dict(cg.ACTION_PATTERNS)
+        for text in ("请删除 /work/审查.py", '运行 "tests/test_模块.py"', "请重启服务",
+                     "read the file, then test the application",
+                     'do not commit "run test_foo.py" or ' + chr(96) * 3 + 'test\nrelease' + chr(96) * 3):
+            expected = {category: [(m.span(), m.group(), m.string)
+                                   for m in cg.action_matches(pattern, text)]
+                        for category, pattern in actions.items()}
+            context = self.context()
+            with self.subTest(text=text), mock.patch.object(
+                    cg_instruction, "fragments", wraps=cg_instruction.fragments) as split:
+                for category, pattern in actions.items():
+                    hits = context.action_matches_of(pattern, text)
+                    self.assertEqual([(m.span(), m.group(), m.string) for m in hits],
+                                     expected[category])
+                self.assertEqual(len(context.instruction_view(text)), len(text))
+                self.assertEqual(len(context.instruction_view(text, preserve_newlines=False)), len(text))
+                self.assertEqual(split.call_count, 1)
+
+    def test_mixed_text_sharing_never_moves_a_test_or_edit_to_its_neighbour(self):
+        verify = dict(cg.ACTION_PATTERNS)["test_verify"]
+        edit = dict(cg.ACTION_PATTERNS)["local_edit"]
+        for budget in (1, 1024 * 1024):
+            with self.subTest(budget=budget):
+                context = self.context(text_budget_bytes=budget)
+                self.assertTrue(context.action_matches_of(verify, "运行 tests/test_a.py"))
+                self.assertFalse(context.action_matches_of(verify, "运行 tests/file_a.py"))
+                self.assertTrue(context.action_matches_of(edit, "删除 /work/a.py"))
+                self.assertFalse(context.action_matches_of(edit, "删除历史"))
+                self.assertFalse(context.action_matches_of(edit, "“删除 /work/a.py”"))
+                self.assertFalse(context.action_matches_of(verify, "“运行 tests/test_a.py”"))
+                self.assertLessEqual(context._memo_bytes, budget)
+
+    def test_search_cannot_retain_an_uncharged_mask_when_parse_does_not_fit(self):
+        text = "修改 " + '"' + "文" * 1024 + '.py"'
+        pattern = dict(cg.ACTION_PATTERNS)["local_edit"]
+        context = self.context(text_budget_bytes=6000)
+        matches = context.action_matches_of(pattern, text)
+        self.assertTrue(matches)
+        self.assertNotEqual(matches[0].string, text)
+        self.assertEqual(len(matches[0].string), len(text))
+        self.assertFalse(context._parsed)
+        self.assertFalse(context._searches)
+        self.assertEqual(context._memo_bytes, 0)
 
     def test_t16_lexical_views_equal_module_functions(self):
         samples = [

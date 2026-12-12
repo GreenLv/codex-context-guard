@@ -25,6 +25,31 @@ class InstructionObjectTests(unittest.TestCase):
         self.assertNotIn("audit", instruction_text(text))
         self.assertIn("不要发布", instruction_text(text))
 
+    def test_unicode_offsets_across_abutting_objects_and_line_boundaries(self):
+        for text in ('', '🪷', 'a' * 2048 + 'é', 'e\u0301“试”"A"「B」', '红\n> 任意 🆒\n代码',
+                     '中\x60\x60\x60\nA\nB\n\x60\x60\x60🙂', '语句 C:\\test\\文件.py 后续', 'a.py测试',
+                     '"A"\x60B\x60./x.md', '🦊任务\n  >示例\n请修改 "./例 子/file.py"。'):
+            with self.subTest(chars=len(text)):
+                parts = fragments(text)
+                self.assertEqual("".join(p.text for p in parts), text)
+                char_start = byte_start = 0
+                for part in parts:
+                    self.assertEqual((part.start, part.byte_start), (char_start, byte_start))
+                    self.assertEqual(text[part.start:part.end], part.text)
+                    self.assertEqual(text.encode()[part.byte_start:part.byte_end], part.text.encode())
+                    char_start, byte_start = part.end, part.byte_end
+                self.assertEqual((char_start, byte_start), (len(text), len(text.encode())))
+                for keep in (False, True):
+                    expected = "".join(p.text if p.kind == "instruction" else "".join(
+                        "\n" if keep and c == "\n" else " " for c in p.text) for p in parts)
+                    self.assertEqual(instruction_text(text, preserve_newlines=keep), expected)
+        for text in ("\ud800", '段“\udfff”', 'ok\n> \udcef'):
+            with self.assertRaises(UnicodeEncodeError) as caught:
+                fragments(text)
+            self.assertEqual(len(caught.exception.object), 1)
+            self.assertEqual((caught.exception.start, caught.exception.end), (0, 1))
+            self.assertIsNone(caught.exception.__context__)
+
     def test_quoted_and_code_actions_are_data(self):
         for suffix in ('“commit and release”', '`audit review push`',
                        '\n```\ncommit and release\n```', '\n> commit and release'):

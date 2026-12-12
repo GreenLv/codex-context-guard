@@ -30,9 +30,19 @@ up a canceled action for diagnosis extends only that lookup's scope.
 Recovery displays the outstanding proofs from the same view as the item
 statuses.
 
-The information and tutorial grammars compile on first use. Windows
-reuses the native function declarations and descriptor layout. Each
-permission check still reads the current user and the object's access
+Each action category can use the same lossless instruction fragments for
+one source string. Character and UTF-8 byte positions still refer to the
+original text. The event budget covers retained search inputs, including
+masked strings whose full parse did not fit. Recovery counts distinct
+identifiers in the rows that survived clipping.
+
+An informational request must match the complete grammar. Checking a
+required prefix or suffix first avoids compiling unrelated topic patterns.
+The legacy statement parser loads only on explicit calls to its compatibility
+API. It does not grant permission or run on the ordinary Hook path.
+
+Windows reuses the native function declarations and descriptor layout.
+Each permission check still reads the current user and the object's access
 rules. No handle, identity or permission decision is shared.
 
 Only supported shell and patch calls with textual results need transcript

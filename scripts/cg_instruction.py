@@ -40,6 +40,17 @@ _PATH = re.compile(
 )
 
 
+def _utf8_length(piece: str) -> int:
+    try:
+        return len(piece.encode("utf-8"))
+    except UnicodeEncodeError as exc:
+        # The former per-character encoder exposed only the invalid
+        # character. Raise outside the handler to avoid chaining the
+        # original exception, which refers to the entire private slice.
+        failure = UnicodeEncodeError(exc.encoding, piece[exc.start], 0, 1, exc.reason)
+    raise failure
+
+
 def fragments(text: str) -> tuple[Fragment, ...]:
     """Partition every original character exactly once, retaining raw objects."""
     ambiguous: set[tuple[int, int]] = set()
@@ -60,28 +71,39 @@ def fragments(text: str) -> tuple[Fragment, ...]:
             merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
         else:
             merged.append((begin, end))
-    offsets = [0]
-    for char in text:
-        offsets.append(offsets[-1] + len(char.encode("utf-8")))
+    # Every retained slice has boundaries at the previous slice's end.
+    # Count each slice's UTF-8 bytes once. No per-character integer table
+    # is needed, even for a long prompt with only one instruction.
     result: list[Fragment] = []
-    cursor = 0
+    cursor = byte_cursor = 0
+
+    def emit(kind: str, end: int) -> None:
+        nonlocal cursor, byte_cursor
+        piece = text[cursor:end]
+        byte_end = byte_cursor + _utf8_length(piece)
+        result.append(Fragment(kind, cursor, end, byte_cursor, byte_end, piece))
+        cursor, byte_cursor = end, byte_end
+
     for begin, end in merged:
         if cursor < begin:
-            result.append(Fragment("instruction", cursor, begin, offsets[cursor], offsets[begin],
-                                   text[cursor:begin]))
-        result.append(Fragment("ambiguous_object" if (begin, end) in ambiguous else "object",
-                               begin, end, offsets[begin], offsets[end], text[begin:end]))
-        cursor = end
+            emit("instruction", begin)
+        emit("ambiguous_object" if (begin, end) in ambiguous else "object", end)
     if cursor < len(text):
-        result.append(Fragment("instruction", cursor, len(text), offsets[cursor], offsets[-1], text[cursor:]))
+        emit("instruction", len(text))
     return tuple(result)
+
+
+def _instruction_view(parts: tuple[Fragment, ...], *, preserve_newlines: bool) -> str:
+    if len(parts) == 1 and parts[0].kind == "instruction":
+        return parts[0].text
+    return "".join(part.text if part.kind == "instruction" else
+                   "".join("\n" if preserve_newlines and char == "\n" else " " for char in part.text)
+                   for part in parts)
 
 
 def instruction_text(text: str, *, preserve_newlines: bool = True) -> str:
     """A position-preserving view; object newlines retain clause boundaries."""
-    return "".join(part.text if part.kind == "instruction" else
-                   "".join("\n" if preserve_newlines and char == "\n" else " " for char in part.text)
-                   for part in fragments(text))
+    return _instruction_view(fragments(text), preserve_newlines=preserve_newlines)
 
 
 _LOCATOR_PREFIX = re.compile(r"(?:https?://|codex://|[A-Za-z]:[\\/]|\\\\|/|\.{1,2}[\\/]|~/)", re.I)
@@ -140,13 +162,68 @@ def locator_masked_text(text: str) -> str:
                    for part in fragments(text))
 
 
+class ParsedText:
+    """One lossless lexical parse bound to one exact source string.
+
+    The original string stays the sole authority. Fragments and both
+    position-preserving views are derived once per unchanged text; a changed
+    source can never reuse them because every entry is keyed by content.
+    """
+
+    __slots__ = ("text", "parts", "view", "flat_view")
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.parts = fragments(text)
+        self.view: str | None = None
+        self.flat_view: str | None = None
+
+    def instruction_view(self, *, preserve_newlines: bool) -> str:
+        if preserve_newlines:
+            if self.view is None:
+                self.view = _instruction_view(self.parts, preserve_newlines=True)
+            return self.view
+        if self.flat_view is None:
+            self.flat_view = _instruction_view(self.parts, preserve_newlines=False)
+        return self.flat_view
+
+    def action_matches(self, pattern: re.Pattern[str]) -> list[re.Match[str]]:
+        """Match masked text, preserving character offsets into the source."""
+        return list(pattern.finditer(self.instruction_view(preserve_newlines=True)))
+
+    def governed_test_action(self) -> re.Match[str] | None:
+        """Preserve the bounded 'run test_*.py' grammar, not bare path keywords.
+
+        A suite basename supplies the type of the explicitly requested run. A
+        directory named test, review or commit never supplies an extra action.
+        This is a lexical candidate only; the existing target/readiness adapter
+        still verifies the complete locator before certifying a test result.
+        """
+        for part in self.parts:
+            if part.kind != "object":
+                continue
+            locator = part.text.strip('"\x27`“”‘’')
+            if not (re.match(r"(?:[A-Za-z]:[\\/]|/|\\\\|\.{1,2}[\\/]|~/)", locator)
+                    or re.fullmatch(r"[^\s/\\]+(?:[/\\][^\n]+)?", locator)
+                    or re.fullmatch(r"test[^/\\]*\.py", locator, re.I)):
+                continue
+            basename = re.split(r"[/\\]", locator)[-1]
+            if not re.search(r"(?:^|[_. -])test[^/\\]*\.py$", basename, re.I):
+                continue
+            view = self.instruction_view(preserve_newlines=True)
+            governors = list(re.finditer(r"\b(?:run|execute)\b|运行|执行", view[:part.start], re.I))
+            if governors and not view[governors[-1].end():part.start].strip():
+                return governors[-1]
+        return None
+
+
 def action_matches(pattern: re.Pattern[str], text: str) -> list[re.Match[str]]:
     """Return original-source matches whose action is outside opaque data.
 
     Match against the instruction view so a verb before a path cannot absorb
     an action word inside it. Match offsets remain original character offsets.
     """
-    return list(pattern.finditer(instruction_text(text)))
+    return ParsedText(text).action_matches(pattern)
 
 
 def action_search(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
@@ -154,26 +231,4 @@ def action_search(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
 
 
 def governed_test_action(text: str) -> re.Match[str] | None:
-    """Preserve the bounded 'run test_*.py' grammar, not bare path keywords.
-
-    A suite basename supplies the type of the explicitly requested run. A
-    directory named test, review or commit never supplies an extra action.
-    This is a lexical candidate only; the existing target/readiness adapter
-    still verifies the complete locator before certifying a test result.
-    """
-    view = instruction_text(text)
-    for part in fragments(text):
-        if part.kind != "object":
-            continue
-        locator = part.text.strip('"\x27`“”‘’')
-        if not (re.match(r"(?:[A-Za-z]:[\\/]|/|\\\\|\.{1,2}[\\/]|~/)", locator)
-                or re.fullmatch(r"[^\s/\\]+(?:[/\\][^\n]+)?", locator)
-                or re.fullmatch(r"test[^/\\]*\.py", locator, re.I)):
-            continue
-        basename = re.split(r"[/\\]", locator)[-1]
-        if not re.search(r"(?:^|[_. -])test[^/\\]*\.py$", basename, re.I):
-            continue
-        governors = list(re.finditer(r"\b(?:run|execute)\b|运行|执行", view[:part.start], re.I))
-        if governors and not view[governors[-1].end():part.start].strip():
-            return governors[-1]
-    return None
+    return ParsedText(text).governed_test_action()

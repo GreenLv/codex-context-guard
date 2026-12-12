@@ -41,18 +41,67 @@ ANSWER = "主要内容与核心逻辑如下……"
 
 
 class InformationGrammarStartupTests(unittest.TestCase):
-    def test_cold_import_defers_information_grammars_until_evaluation(self):
+    @staticmethod
+    def load_runtime():
         spec = importlib.util.spec_from_file_location("cg_grammar_startup", ENTRY)
         module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_cold_import_defers_information_grammars_until_evaluation(self):
         with mock.patch.object(re, "compile", wraps=re.compile) as compile_pattern:
-            spec.loader.exec_module(module)
-        startup_patterns = [call.args[0] for call in compile_pattern.call_args_list if call.args]
-        self.assertNotIn(module._INFORMATION_CLAUSE_PATTERN, startup_patterns)
+            module = self.load_runtime()
+        startup_patterns = [c.args[0] for c in compile_pattern.call_args_list if c.args]
+        self.assertFalse(any(
+            module._INFORMATION_ZH_TOPIC in expr or module._INFORMATION_EN_TOPIC in expr
+            for expr in startup_patterns if isinstance(expr, str)
+        ))
         self.assertNotIn(module._INFORMATION_TUTORIAL_STEP_PATTERN, startup_patterns)
         self.assertTrue(module._reply_only_request_shape("What does the plugin do?"))
         self.assertFalse(module._reply_only_request_shape("Explain the code and deploy the changes."))
         self.assertTrue(module._information_tutorial_reply("如何发布版本？", "先运行测试，然后创建标签并发布版本。"))
         self.assertFalse(module._information_tutorial_reply("如何发布版本？", "先运行测试，然后我来发布。"))
+
+    def test_ordinary_work_skips_topic_grammar_and_stays_open(self):
+        module = self.load_runtime()
+        for text in ("请修复模块，并运行测试。", "Continue working on the parser.",
+                     "继续上次的验收。", "Update settings.txt", "给插件补个日志"):
+            with self.subTest(text=text), mock.patch.object(
+                    re, "fullmatch", wraps=re.fullmatch) as fullmatch:
+                self.assertFalse(module._reply_only_request_shape(text))
+                subjects = [c.args[0] for c in fullmatch.call_args_list]
+                self.assertFalse(any(
+                    module._INFORMATION_ZH_TOPIC in expr or module._INFORMATION_EN_TOPIC in expr
+                    for expr in subjects if isinstance(expr, str)
+                ))
+
+    def test_operator_alone_or_a_topic_fragment_is_never_sufficient(self):
+        module = self.load_runtime()
+        for text in ("修复项目", "解释", "What does our plugin", "how to install",
+                     "解释插件并运行测试", "why the app, then ship it",
+                     "说明如何修改文件，随后部署", "运行文件？", "解决问题后呢",
+                     "这个插件为什么不工作"):
+            with self.subTest(text=text):
+                self.assertFalse(module._reply_only_request_shape(text))
+
+    def test_question_families_retain_their_topics_and_word_boundaries(self):
+        module = self.load_runtime()
+        cases = (
+            "解释一下插件", "讲讲这个仓库怎么跑", "分析如何配置应用", "怎么安装模块",
+            "程序是做什么的", "模块有没有测试覆盖", "文件中有什么内容",
+            "这个模块是插件吗", "插件在哪里", "模块在哪", "项目如何运作",
+            "哪个版本支持模块", "什么时候运行测试", "有没有漏洞", "分析一下有没有漏洞",
+            "讲讲到时候如何比较", "这个插件为什么会失败", "解释一下插件为何",
+            "explain how to run the script", "HOW DO I RUN TESTS", "what is the project",
+            "where are the files", "why the plugin", "how does the plugin work",
+            "What does the plugin do", "When DO tests RUN", "which version supports the feature",
+            "List the steps and the results", "Tell me about the code",
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                self.assertTrue(module._reply_only_request_shape(text))
+                for extra in ("，然后发布版本", " and restart the application"):
+                    self.assertFalse(module._reply_only_request_shape(text + extra))
 
 
 class InformationDeliveryHarness(unittest.TestCase):
