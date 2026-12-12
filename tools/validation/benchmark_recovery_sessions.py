@@ -21,6 +21,9 @@ import time
 from pathlib import Path
 from unittest import mock
 
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools' / 'validation'))
 import perf_ab  # noqa: E402
@@ -141,6 +144,11 @@ def session_end_observation(tree: Path, source: Path, shape: str, disabled: bool
 
 
 def main(argv=None) -> int:
+    with perf_ab.no_bytecode_writes():
+        return _main(argv)
+
+
+def _main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--baseline', type=Path, required=True)
     ap.add_argument('--candidate', type=Path, required=True)
@@ -156,6 +164,11 @@ def main(argv=None) -> int:
         ap.error('unknown or duplicate cells')
     trees = {'baseline': args.baseline.resolve(strict=True),
              'candidate': args.candidate.resolve(strict=True)}
+    try:
+        perf_ab.require_source_only_trees(*trees.values())
+    except (OSError, ValueError) as exc:
+        ap.error(f"cannot verify source-only timing inputs: {exc}")
+
     work = args.work_dir.resolve()
     if any(work == tree or tree in work.parents for tree in trees.values()):
         ap.error('work directory must be outside the source trees')
@@ -241,6 +254,8 @@ def main(argv=None) -> int:
                 assert_unchanged(side)
             report['ordinary_result'] = {'path':str(child_output), 'returncode':result.returncode}
             failed |= result.returncode != 0
+        perf_ab.require_source_only_trees(*trees.values())
+        report['source_bytecode'] = 'absent_before_and_after'
         report['status'] = 'failed' if failed else 'observed'
     except Exception as exc:
         report.update(status='driver_failed', error=type(exc).__name__ + ': ' + str(exc)[:400])

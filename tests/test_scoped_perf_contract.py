@@ -11,7 +11,7 @@ from tools.validation import perf_ab_verdicts as verdicts
 
 
 class ScopedPerformanceTests(unittest.TestCase):
-    def run_batch(self, directory, failure=False):
+    def run_batch(self, directory, failure=False, wrapper=None):
         root = Path(directory)
         digest = 'a' * 64
         scope = {'schema': 'perf-scoped/v1', 'cells': ['pretool_safe'], 'attempts': 20,
@@ -28,15 +28,128 @@ class ScopedPerformanceTests(unittest.TestCase):
         with patch.object(sys, 'argv', argv), patch.object(driver, 'load_hasher', return_value=True), \
              patch.object(driver, 'tree_digest', return_value=digest), \
              patch.object(driver, 'source_identities', return_value={}), \
-             patch.object(driver, 'load_wrapper', return_value='fake'), \
+             patch.object(driver, 'load_wrapper', return_value='fake', side_effect=wrapper), \
              patch.object(driver, 'run_standard_attempt', side_effect=attempt):
             rc = driver.main()
         return rc, json.loads(output.read_text(encoding='utf-8')), scope
+
+    def test_in_process_measurements_do_not_mix_lazy_siblings(self):
+        original_path = list(sys.path)
+        original = object()
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+                sys.modules, {'cg_measurement_probe': original, 'cg_measurement_late': None}):
+            for side in ('baseline', 'candidate', 'baseline'):
+                scripts = Path(directory) / side / 'scripts'
+                scripts.mkdir(parents=True, exist_ok=True)
+                source = scripts / 'context_guard.py'
+                source.write_text(
+                    "from cg_measurement_probe import side\n"
+                    "def dispatch():\n"
+                    "    from cg_measurement_late import sibling\n"
+                    "    return side, sibling\n", encoding='utf-8')
+                (scripts / 'cg_measurement_probe.py').write_text(
+                    f'side = {side!r}\n', encoding='utf-8')
+                (scripts / 'cg_measurement_late.py').write_text(
+                    f'sibling = {side!r}\n', encoding='utf-8')
+                with driver.no_bytecode_writes():
+                    cg, *restore = driver._retention_import_tree(scripts.parent)
+                    try:
+                        self.assertEqual(cg.dispatch(), (side, side))
+                    finally:
+                        driver._restore_runtime_imports(*restore)
+                self.assertEqual(sys.path, original_path)
+                self.assertIs(sys.modules['cg_measurement_probe'], original)
+                self.assertIn('cg_measurement_late', sys.modules)
+                self.assertIsNone(sys.modules['cg_measurement_late'])
+                self.assertFalse((scripts / '__pycache__').exists())
+
+    def test_compiled_patterns_are_not_shared_between_measured_imports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scripts = Path(directory) / "scripts"
+            scripts.mkdir()
+            (scripts / "context_guard.py").write_text(
+                "import re\npattern = re.compile('reused_pattern_for_timing')\n", encoding="utf-8")
+            with driver.no_bytecode_writes():
+                prior = driver.re.compile('reused_pattern_for_timing')
+                for _ in range(2):
+                    module, *restore = driver._retention_import_tree(scripts.parent)
+                    try:
+                        self.assertIsNot(module.pattern, prior)
+                        self.assertEqual(module.pattern.pattern, prior.pattern)
+                        prior = module.pattern
+                    finally:
+                        driver._restore_runtime_imports(*restore)
+
+    def test_source_only_timing_refuses_redirected_cache_before_reading_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            scripts = tree / "scripts"
+            scripts.mkdir()
+            other = tree / "external"
+            other.mkdir()
+            try:
+                (scripts / "__pycache__").symlink_to(other, target_is_directory=True)
+            except (NotImplementedError, OSError):
+                self.skipTest("directory symlinks unavailable")
+            with self.assertRaisesRegex(ValueError, "redirected"):
+                driver.require_source_only_trees(tree)
+
+    def test_failed_runtime_import_preserves_embedding_process(self):
+        original_path = list(sys.path)
+        with tempfile.TemporaryDirectory() as directory, patch.dict(sys.modules):
+            scripts = Path(directory) / 'scripts'
+            scripts.mkdir()
+            (scripts / 'cg_measurement_probe.py').write_text('side = 7\n', encoding='utf-8')
+            (scripts / 'context_guard.py').write_text(
+                "import cg_measurement_probe\nraise ImportError('deliberate failure')\n",
+                encoding='utf-8')
+            with self.assertRaisesRegex(ImportError, 'deliberate failure'):
+                driver._retention_import_tree(scripts.parent)
+            self.assertEqual(sys.path, original_path)
+            self.assertNotIn('cg_measurement_probe', sys.modules)
+
+    def test_formal_rejects_existing_bytecode_without_deleting_it(self):
+        for subpath in ("scripts/__pycache__/context_guard.cpython-312.pyc",
+                        "scripts/cg_actions.pyc", "tools/validation/__pycache__/benchmark_stop.pyc"):
+            with self.subTest(subpath=subpath), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / subpath
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"untrusted cached input")
+                with self.assertRaises(SystemExit) as stop:
+                    self.run_batch(directory)
+                self.assertEqual(stop.exception.code, 2)
+                self.assertFalse((Path(directory) / "raw.json").exists())
+                self.assertEqual(path.read_bytes(), b"untrusted cached input")
+
+    def test_formal_rejects_redirected_cache(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(sys, "pycache_prefix", directory):
+            with self.assertRaises(SystemExit) as stop:
+                self.run_batch(directory)
+            self.assertEqual(stop.exception.code, 2)
+
+    def test_cache_appearing_during_sampling_preserves_the_failed_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "scripts" / "__pycache__" / "cg_actions.pyc"
+            path.parent.mkdir(parents=True)
+            def create_cache(*args):
+                self.assertTrue(sys.dont_write_bytecode)
+                path.write_bytes(b"new cached input")
+                return "fake"
+            with patch.object(sys, "dont_write_bytecode", False):
+                rc, raw, _ = self.run_batch(directory, wrapper=create_cache)
+                self.assertFalse(sys.dont_write_bytecode)
+            self.assertEqual(rc, 1)
+            self.assertFalse(raw["accepted"])
+            self.assertIn("precompiled Python", raw["driver_failure"])
+            self.assertTrue(path.is_file())
+            self.assertGreater(raw["blocking_failures"], 0)
 
     def test_actual_producer_to_consumer_and_corruptions(self):
         with tempfile.TemporaryDirectory() as directory:
             rc, raw, scope = self.run_batch(directory)
             self.assertEqual(rc, 0)
+            self.assertEqual(raw["identities"]["source_bytecode"], "absent_before_and_after")
             report = verdicts.verdicts_from_raw(raw, scope=scope)
             self.assertEqual(report['declared_regressions'], [])
             for mutation in ('coverage', 'identity', 'count', 'cleanup', 'outcome', 'budget'):

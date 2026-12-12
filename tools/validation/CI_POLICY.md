@@ -109,6 +109,16 @@ API or local failure falls back to running the ordinary lanes, which is the
 safer direction. Reuse consumes job and artifact evidence only; it does not
 establish live host behavior, trust or installation.
 
+Use clean exports of both commits for formal comparisons and recovery timing.
+Run the driver with `python -B` and unset `PYTHONPYCACHEPREFIX`. The interpreter
+can still read previously compiled files when writes are disabled. The driver
+checks `scripts` and `tools/validation` before and after sampling. If compiled
+files appear, the run fails and retains any observations already written.
+It never cleans or repairs the source trees. In-process samples reload the
+runtime and its sibling modules and clear Python's regular expression cache
+before each load. The interpreter and standard library remain shared. Record
+the driver version and do not combine these results with older measurements.
+
 Formal performance comparison is required when performance-sensitive behavior
 changes or a task explicitly requires it; it is not a universal per-release
 campaign. Full legacy formal results retain their original semantics. A scoped

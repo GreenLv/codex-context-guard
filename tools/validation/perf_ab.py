@@ -33,6 +33,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import statistics
 import subprocess
 import sys
@@ -40,6 +41,10 @@ import tempfile
 import time
 import tracemalloc
 from pathlib import Path
+
+# Suppress writes before importing the repository's own process wrapper.
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
@@ -269,7 +274,7 @@ def run_event(wrapper: str, tree: Path, data_dir: Path, payload: bytes,
             else [windows_shell or "powershell", "-NoProfile", "-Command", wrapper],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=dict(os.environ, PLUGIN_ROOT=str(tree), CODEX_HOME=str(data_dir.parent),
-                     CONTEXT_GUARD_DATA_DIR=str(data_dir)))
+                     PYTHONDONTWRITEBYTECODE="1", CONTEXT_GUARD_DATA_DIR=str(data_dir)))
         lifetime["leader_pid"] = owner.process.pid
         remaining = deadline - time.perf_counter()
         if remaining <= 0:
@@ -633,19 +638,10 @@ def run_retention_attempt(tree: Path, data_dir: Path) -> dict:
     exactly the six eligible objects and protect the rest with reasons. The
     worker keeps its own budget, separate from every Hook cell.
     """
-    import importlib.util
-
     started = time.perf_counter()
-    old_path = list(sys.path)
-    old_modules = {name: sys.modules.get(name) for name in ("context_guard",)}
-    old_env = os.environ.get("CONTEXT_GUARD_DATA_DIR")
+    restore = None
     try:
-        sys.path.insert(0, str(tree / "scripts"))
-        sys.modules.pop("context_guard", None)
-        spec = importlib.util.spec_from_file_location(
-            "context_guard", tree / "scripts" / "context_guard.py")
-        cg = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cg)
+        cg, *restore = _retention_import_tree(tree)
         os.environ["CONTEXT_GUARD_DATA_DIR"] = str(data_dir)
 
         def payload(event, session, **extra):
@@ -705,38 +701,52 @@ def run_retention_attempt(tree: Path, data_dir: Path) -> dict:
                 "outcome_class": "failed", "assertion": "retention_cell_error",
                 "error": f"{type(exc).__name__}: {exc}"[:200]}
     finally:
-        sys.path[:] = old_path
-        for name, value in old_modules.items():
-            sys.modules.pop(name, None)
-            if value is not None:
-                sys.modules[name] = value
-        if old_env is None:
-            os.environ.pop("CONTEXT_GUARD_DATA_DIR", None)
-        else:
-            os.environ["CONTEXT_GUARD_DATA_DIR"] = old_env
+        if restore is not None:
+            _restore_runtime_imports(*restore)
+
+
+def _take_runtime_modules(tree: Path) -> dict:
+    """Keep one side's sibling imports out of the next in-process sample.
+
+    The runtime loads some siblings only while dispatching a real event.
+    Restoring context_guard alone would keep the first side's helpers in
+    sys.modules for later attempts. Preserve explicit None sentinels too.
+    """
+    # Re-importing modules without clearing the process-wide regex cache
+    # still lends compiled patterns from the previous sample to this one.
+    re.purge()
+    names = {"context_guard", "stop_performance_fixture", "benchmark_stop"}
+    names.update(p.stem for p in (tree / "scripts").glob("cg_*.py"))
+    return {name: sys.modules.pop(name, _NOT_IMPORTED) for name in names}
+
+
+_NOT_IMPORTED = object()
 
 
 def _retention_import_tree(tree: Path):
-    """Import the measured tree's runtime in isolation for in-process cells."""
+    """Load runtime and direct siblings from the measured source tree."""
     import importlib.util
+
     old_path = list(sys.path)
-    old_modules = {name: sys.modules.get(name)
-                   for name in ("context_guard",)}
     old_env = os.environ.get("CONTEXT_GUARD_DATA_DIR")
-    sys.path.insert(0, str(tree / "scripts"))
-    sys.modules.pop("context_guard", None)
-    spec = importlib.util.spec_from_file_location(
-        "context_guard", tree / "scripts" / "context_guard.py")
-    cg = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(cg)
-    return cg, old_path, old_modules, old_env
+    old_modules = _take_runtime_modules(tree)
+    try:
+        sys.path.insert(0, str(tree / "scripts"))
+        spec = importlib.util.spec_from_file_location(
+            "context_guard", tree / "scripts" / "context_guard.py")
+        cg = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cg)
+        return cg, old_path, old_modules, old_env
+    except BaseException:
+        _restore_runtime_imports(old_path, old_modules, old_env)
+        raise
 
 
-def _retention_restore_import(old_path, old_modules, old_env):
+def _restore_runtime_imports(old_path, old_modules, old_env):
     sys.path[:] = old_path
     for name, value in old_modules.items():
         sys.modules.pop(name, None)
-        if value is not None:
+        if value is not _NOT_IMPORTED:
             sys.modules[name] = value
     if old_env is None:
         os.environ.pop("CONTEXT_GUARD_DATA_DIR", None)
@@ -808,7 +818,7 @@ def run_terminal_read_attempt(tree: Path, data_dir: Path) -> dict:
                 "assertion": "terminal_read_cell_error",
                 "error": f"{type(exc).__name__}: {exc}"[:200]}
     finally:
-        _retention_restore_import(old_path, old_modules, old_env)
+        _restore_runtime_imports(old_path, old_modules, old_env)
 
 
 def run_terminal_read_small_attempt(tree: Path, data_dir: Path) -> dict:
@@ -870,7 +880,7 @@ def run_terminal_read_small_attempt(tree: Path, data_dir: Path) -> dict:
                 "assertion": "terminal_read_cell_error",
                 "error": f"{type(exc).__name__}: {exc}"[:200]}
     finally:
-        _retention_restore_import(old_path, old_modules, old_env)
+        _restore_runtime_imports(old_path, old_modules, old_env)
 
 
 def run_busy_lock_session_end_attempt(tree: Path, data_dir: Path) -> dict:
@@ -946,7 +956,7 @@ def run_busy_lock_session_end_attempt(tree: Path, data_dir: Path) -> dict:
         for handle in handles:
             with contextlib.suppress(Exception):
                 handle.close()
-        _retention_restore_import(old_path, old_modules, old_env)
+        _restore_runtime_imports(old_path, old_modules, old_env)
 
 
 def run_standard_attempt(wrapper: str, tree: Path, cell: str, spec: dict,
@@ -1025,12 +1035,9 @@ def run_memory_attempt(tree: Path, data_dir: Path) -> dict:
     started = time.perf_counter()
     old_path = list(sys.path)
     old_env = os.environ.get("CONTEXT_GUARD_DATA_DIR")
-    names = ("stop_performance_fixture", "context_guard", "benchmark_stop")
-    old_modules = {name: sys.modules.get(name) for name in names}
+    old_modules = _take_runtime_modules(tree)
     try:
         sys.path[:0] = [str(tree / "tools" / "validation"), str(tree / "scripts")]
-        for name in names:
-            sys.modules.pop(name, None)
         spec = importlib.util.spec_from_file_location(
             "stop_performance_fixture", tree / "tools/validation/stop_performance_fixture.py")
         fx = importlib.util.module_from_spec(spec)
@@ -1062,15 +1069,7 @@ def run_memory_attempt(tree: Path, data_dir: Path) -> dict:
     finally:
         if tracemalloc.is_tracing():
             tracemalloc.stop()
-        sys.path[:] = old_path
-        for name, value in old_modules.items():
-            sys.modules.pop(name, None)
-            if value is not None:
-                sys.modules[name] = value
-        if old_env is None:
-            os.environ.pop("CONTEXT_GUARD_DATA_DIR", None)
-        else:
-            os.environ["CONTEXT_GUARD_DATA_DIR"] = old_env
+        _restore_runtime_imports(old_path, old_modules, old_env)
 
 
 def run_stop_cell(tree: Path, attempts: int, out_dir: Path) -> dict:
@@ -1081,7 +1080,8 @@ def run_stop_cell(tree: Path, attempts: int, out_dir: Path) -> dict:
     completed = subprocess.run(
         [sys.executable, str(runner), "--mode", "process", "--shape", "S1",
          "--samples", str(attempts), "--json", str(result_path)],
-        capture_output=True, text=True, timeout=1800, cwd=str(tree))
+        capture_output=True, text=True, timeout=1800, cwd=str(tree),
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
     try:
         payload = json.loads(result_path.read_text(encoding="utf-8"))
         s1 = payload["S1"]
@@ -1258,7 +1258,51 @@ def finalize_report(report: dict, selected: list[str], attempts: int) -> None:
     report["blocking_failures"] = failures + int(not coverage) + int(control_failure)
 
 
+@contextlib.contextmanager
+def no_bytecode_writes():
+    """A library caller must retain its own bytecode policy after a batch."""
+    previous = sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode = True
+        yield
+    finally:
+        sys.dont_write_bytecode = previous
+
+
+def require_source_only_trees(*trees: Path) -> None:
+    """-B stops new writes but Python can still load earlier compiled files.
+
+    A redirected cache can differ by interpreter or child process. Keep the
+    system library cache untouched and measure clean exports of the product
+    and its fixtures. Never delete or rebuild a developer's cache.
+    """
+    if sys.pycache_prefix is not None or os.environ.get("PYTHONPYCACHEPREFIX"):
+        raise ValueError("unset PYTHONPYCACHEPREFIX for source-only timing")
+    for tree in trees:
+        for relative in ("scripts", "tools/validation"):
+            folder = tree / relative
+            for directory in (folder, folder / "__pycache__"):
+                try:
+                    info = directory.lstat()
+                except FileNotFoundError:
+                    continue
+                if (not stat.S_ISDIR(info.st_mode) or getattr(info, "st_reparse_tag", 0)
+                        or getattr(info, "st_file_attributes", 0) & 0x400):
+                    raise ValueError("redirected source or cache directory in timing input")
+                files = list(directory.iterdir())
+                if any(p.suffix.lower() in {".pyc", ".pyo"} for p in files):
+                    raise ValueError(
+                        "precompiled Python in timing input. Use clean git archive "
+                        "exports for both sides and run the driver with python -B"
+                    )
+
+
 def main() -> int:
+    with no_bytecode_writes():
+        return _main()
+
+
+def _main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--candidate", type=Path, required=True)
@@ -1308,11 +1352,18 @@ def main() -> int:
     if args.out.exists():
         parser.error(f"refusing to overwrite existing result {args.out}")
 
+    if args.formal:
+        try:
+            require_source_only_trees(args.baseline, args.candidate)
+        except (OSError, ValueError) as exc:
+            parser.error(f"cannot verify source-only timing inputs: {exc}")
+
     hasher = load_hasher(args.candidate)
     baseline_digest = tree_digest(args.baseline, hasher) if hasher else "unavailable"
     candidate_digest = tree_digest(args.candidate, hasher) if hasher else "unavailable"
     identities = {
         "hasher": "candidate's tools/validation/acceptance_identity.py computes both trees",
+        "in_process_imports": "fresh runtime, sibling modules and regular expressions",
         "baseline_tree": str(args.baseline),
         "candidate_tree": str(args.candidate),
         "baseline_runtime_digest": baseline_digest,
@@ -1508,6 +1559,9 @@ def main() -> int:
                     break
             if stop:
                 break
+        if args.formal:
+            require_source_only_trees(args.baseline, args.candidate)
+            report["identities"]["source_bytecode"] = "absent_before_and_after"
         if not stop:
             report["execution_state"] = "completed"
         if shell_identity is not None:

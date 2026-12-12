@@ -23,6 +23,24 @@ class RecoveryTimingTests(unittest.TestCase):
         self.tree = self.base / 'tree'
         self.tree.mkdir()
 
+    def test_recovery_refuses_an_asymmetrically_cached_export(self):
+        for side in ("baseline", "candidate"):
+            with self.subTest(side=side), tempfile.TemporaryDirectory() as tmp:
+                trees = {name: Path(tmp) / name for name in ("baseline", "candidate")}
+                for tree in trees.values():
+                    tree.mkdir()
+                cache = trees[side] / "scripts/__pycache__/context_guard.pyc"
+                cache.parent.mkdir(parents=True)
+                cache.write_bytes(b"existing")
+                work = Path(tmp) / "observations"
+                with mock.patch.object(driver.perf_ab, "load_hasher") as load, self.assertRaises(SystemExit):
+                    driver.main(["--baseline", str(trees["baseline"]),
+                                 "--candidate", str(trees["candidate"]),
+                                 "--cells", "S2_auto", "--work-dir", str(work)])
+                load.assert_not_called()
+                self.assertEqual(cache.read_bytes(), b"existing")
+                self.assertFalse(work.exists())
+
     def test_environment_isolates_host_and_preserves_trigger_mode(self):
         with mock.patch.dict(os.environ, {'PLUGIN_DATA':'production',
                                        'CONTEXT_GUARD_DISABLE_RETENTION_TRIGGER':'1'}):
