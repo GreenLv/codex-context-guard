@@ -1,5 +1,9 @@
 # Daily upgrade entry
 
+**For a supervised upgrade, keep Desktop open until the separate terminal says Ready.**
+Follow [One normal quit](#one-normal-quit) or [中文操作说明](ONE_EXIT.zh-CN.md).
+This opt-in workflow lives in this source checkout. It adds no background task or Hook to an installed plugin.
+
 For 0.18.0 to 0.19.0, use the [stopped-host v1 route](../../docs/UPGRADE_0_19_0.md).
 The runtime changes exceed the between-turns compatibility rule. Prepare
 while Desktop is running, then quit Desktop before applying this upgrade.
@@ -34,9 +38,7 @@ and Hook trust stays with the normal official review interface.
   files; extra files, including ignored runtime caches, refuse before install.
   Keep the operator's source checkout separate from this directory.
 - No model calls, no trust bypass, no `--help` probing of unknown CLIs.
-  Command readiness probes use `--version`-style oracles, parse-only
-  launcher checks, the launcher's real `print-argv` echo mode and read-only
-  process enumeration only.
+  Command readiness checks include a read-only launcher run that compares the Python identity, arguments and working directory with the expected values.
 
 ## Choose an upgrade route
 
@@ -72,6 +74,51 @@ loading; these require separate observations. See the
 exit. It is not accepted with a v2 between-turns plan; v2 uses its own bounded
 activity drain and does not ask the host to exit.
 
+## One normal quit
+
+Use `--one-exit` for an enabled, versioned installation that needs a stopped-host upgrade.
+Keep the old marketplace directory and both verified releases. The registered old release must match its installed files.
+Prepare a [v1 plan](#stopped-host-v1-plan-file) with the current Desktop executable, the actual CLI executable and a newer target.
+Use the standard plugin data directory under `~/.codex/plugins/data/context-guard-codex-context-guard`.
+Keep the plan and results outside Git, the daily HOME and both release trees. Use an existing owner-private parent for a new batch directory.
+
+Run **one** command from the source checkout after replacing the two paths.
+If you already have a terminal independent of Desktop, omit `--open-terminal`.
+
+```shell
+tools/validation/run_daily_upgrade.sh daily --plan "/absolute/path/plan.json" --output "/absolute/private/new-batch" --one-exit --open-terminal
+```
+
+```powershell
+& .\tools\validation\run_daily_upgrade.ps1 -Target daily -Arguments @('--plan', 'C:\Private\plan.json', '--output', 'C:\Private\new-batch', '--one-exit', '--open-terminal')
+```
+
+1. The first window reports the terminal request and returns 1 (pending). **Wait for Ready in the separate window.** If it never opens, keep Desktop running and use the same plan and batch in an independent terminal without `--open-terminal`.
+2. Finish or hand off active work, quit Desktop normally and close any separate Codex CLI sessions. Leave the window open. The tool waits for Desktop, the pinned CLI and old Hooks to stop. It verifies a private backup, runs the official swap, then checks the original data, target files and fresh Hook inventory.
+3. The tool requests a reopen only if it saw Desktop running and can identify the same signed app. Use `--no-reopen` to leave it closed. At `hook_trust_pending`, open Desktop if needed and review only the nine Hooks from the displayed source in **Settings → Hooks** or CLI `/hooks`. The terminal rechecks automatically. A successful result establishes fresh-client inventory and trust. Desktop loading and actual task execution require their own observations.
+
+The wait for exit defaults to 60 minutes (`--wait-minutes 1` through `720`). Review waits up to 10 minutes by default (`--review-minutes 0` through `60`, with 0 returning immediately). Nothing is force-closed.
+Short-lived processes can disappear between system checks. The tool rechecks these observations automatically. It still needs a fresh, definite result before switching.
+If review times out, run the same command in an independent terminal without `--open-terminal`. An applied batch only verifies. A target already installed at the reviewed source also skips the swap.
+
+| What the terminal reports | What to do |
+| --- | --- |
+| Readiness failed | Keep working. Check the plan, old files, Python, free space and private directory. A new Desktop path or changed signer needs review and a fresh batch. |
+| Process visibility still unknown after quitting | Keep clients closed and the original terminal open. Check process visibility and rerun the same batch once the system settles. |
+| Interrupted during the swap | Keep clients closed. Correct the reported problem and resume the same batch with `--one-exit`. Its journal identifies completed commands and the verified backup. |
+| Data check failed | Keep clients closed. Retain the source data and the entire batch. Investigate the difference before retrying `--one-exit`. No data is restored automatically. |
+| Disabled, mixed, missing or unknown Hooks, or failed parity | Check the source and latest verification before reopening. Do not grant trust to resolve a source mismatch. |
+| Verified | Use Desktop normally. No additional quit is needed. |
+
+Only a same-path, same-publisher Desktop update can be rebound automatically before apply starts.
+For a Windows Store installation, the executable must still belong to the currently registered app, even with `--no-reopen`. An old executable can remain on disk after a Store update.
+The supervisor never chooses a new executable from a previous receipt. It fixes the working directory to this checkout and carries the selected Python into the independent terminal.
+To pin Python explicitly, put `--python /absolute/path/to/python` before `daily` on POSIX, or add `-Python 'C:\Path\python.exe'` before `-Target` in PowerShell. A failed pin stops the run.
+
+Keep the batch private. `guard-data-N.zip` contains sensitive plugin data. Only an archive with its matching verified `guard-data-N.json` is recovery evidence. The check covers relative names, empty directories and file bytes. It does not preserve all filesystem metadata or restore data automatically.
+The source and backup are compared just before the first change and again after installation, before reopening. The second check produces `one-exit-data.json`. Subsequent verification checks that record and leaves new task data alone.
+The batch also retains `one-exit.json`, any terminal launcher, the original apply journal and numbered verification and `one-exit-result` receipts. Use the same checkout for recovery.
+
 ## Stopped-host v1 plan file
 
 Write a JSON plan outside the repository, for example as private local
@@ -87,8 +134,7 @@ state (never commit it):
   "cwd": "/absolute/path/to/an/existing/directory",
   "desktop_executable": "/absolute/path/to/the/Codex/Desktop/binary",
   "sandbox_markers": [],
-  "cli": "/absolute/path/to/codex",
-  "data_dir": "/absolute/path/to/plugin-data"
+  "cli": "/absolute/path/to/codex"
 }
 ```
 
@@ -101,17 +147,14 @@ state (never commit it):
 - `sandbox_markers` are exact executable paths of sandbox helpers. They are
   recorded and never treated as the Desktop host; they do not gate the swap.
   Leave this list empty when no helper identity has been verified.
-- `cli`, `expected_cli_version` and `data_dir` are optional. `data_dir` is
-  only observed (retention `--policy show`); the existing automatic cleanup
-  defaults are not changed by this tool. If supplied, `expected_cli_version`
-  must equal the exact output of the selected CLI's `--version`; do not copy
-  a version from another machine.
+- `cli`, `expected_cli_version` and `data_dir` are optional. If you specify `data_dir`, the tool observes retention with `--policy show`.
+  The supervised route backs up the standard data directory even if you omit the field. It refuses a different `data_dir`.
+  Neither route changes automatic cleanup defaults. If supplied, `expected_cli_version` must equal the exact output of the selected CLI's `--version` on this machine.
 
 ## Stopped-host v1 phases
 
-All commands run the launcher (macOS/POSIX sh, Windows PowerShell), which
-selects a Python 3.10+ interpreter and starts exactly one Python process
-with `-B`:
+The macOS/POSIX sh and Windows PowerShell launchers probe every candidate, including versioned names.
+The first verified Python 3.10+ runs the upgrade entry once with `-B -I`.
 
 ```shell
 tools/validation/run_daily_upgrade.sh daily --plan PLAN --output OUTPUT ACTION
@@ -237,7 +280,7 @@ and refuses drift exactly like the directly typed command.
   exclusive `rebind.json` audit receipt, keeps every prior receipt
   untouched, and writes the next numbered prepare receipt (`prepare-2.json`,
   …) bound to the new host identity. Continue with the same `--resume`
-  command — it picks the newest prepare receipt automatically, and the
+  command — it picks the newest audited prepare receipt automatically, as does `--verify` when no receipt was specified. The
   apply receipt records which prepare receipt it consumed.
 
   A numbered prepare receipt is adoptable only when its rebind audit binds
@@ -344,7 +387,7 @@ keeps `prepare.json`, any controlled rebind records (`rebind.json`,
 apply journal/receipt (`apply-events.jsonl`,
 `apply.json`) and the numbered verify receipts
 (`verify.json`, `verify-2.json`, …), plus the probe journal
-`probe/loaded-N/rpc.jsonl`. Every subject binds the digests of the tool, its
+`probe/loaded/loaded-N/rpc.jsonl`. Every subject binds the digests of the tool, its
 executed helper closure (`scripts/`, `tools/validation/`,
 `tools/guard_state_migration.py`), the platform launchers and the pinned
 process-enumeration executables, so any helper drift between phases is

@@ -872,6 +872,10 @@ class TestPlanAndCommandLaw(DailyUpgradeCase):
             # publisher oracle.
             if argv[1:2] == ["-n"] or "--print-argv" in argv:
                 return subprocess.run(argv, capture_output=True, timeout=timeout)
+            if "--probe-runtime" in argv:
+                self.assertIn("--python", argv)
+                self.assertIn(sys.executable, argv)
+                return subprocess.run(argv, capture_output=True, timeout=timeout, env=env, cwd=REPO)
             if argv[0] == "codesign" and Path(argv[-1]).is_absolute():
                 return subprocess.run(argv, capture_output=True, timeout=timeout)
             if argv[1:3] == ["-B", "-c"]:

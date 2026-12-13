@@ -18,6 +18,10 @@ manifest digest it actually consumed:
 - ``--prepare`` — binds the preflight subject. A v1 plan requires the
   Desktop host stopped for a swap; an explicit between-turns v2 plan requires
   a compatible old/target artifact pair and the operator's pause.
+- ``--one-exit`` — opt in to one supervised stopped-host run. Start it
+  in a terminal outside Desktop. It prepares before requesting a normal quit,
+  backs up the stable plugin data, applies, verifies and can reopen the
+  original signed Desktop. Official Hook review stays with the operator.
 - ``--apply`` — the resumable swap. Each destructive stage writes a durable
   intent event before the official command and a fact event afterwards; a
   rerun reconciles every stage against official readbacks before re-running
@@ -930,6 +934,9 @@ def _binding_view(subject: dict[str, Any]) -> dict[str, Any]:
 
 def _claim_output(subject: dict[str, Any], output: Path) -> None:
     protected = [ROOT.resolve(), Path(subject["daily_home"]), Path(subject["artifact"]["path"])]
+    previous = subject["installed_before"].get("market_root")
+    if isinstance(previous, str) and Path(previous).is_absolute():
+        protected.append(Path(previous).resolve())
     base._new_outside(output, protected)
 
 
@@ -984,7 +991,7 @@ class _Journal:
     def fact(self, stage: str, argv: list[str], result: Any, **extra: Any) -> None:
         self._append({"event": "fact", **_fact(stage, argv, result, None, **extra)})
 
-    def note(self, stage: str, message: str) -> None:
+    def note(self, stage: str, message: str | dict[str, str]) -> None:
         self._append({"event": "note", "stage": stage, "message": message})
 
     def raw_fact(self, fact: dict[str, Any]) -> None:
@@ -1094,7 +1101,8 @@ def preflight_action(plan: dict[str, Any], output: Path) -> None:
     print("daily_upgrade_preflight=passed; prepare_not_run")
 
 
-def preflight_commands(plan: dict[str, Any], plan_path: Path) -> dict[str, Any]:
+def preflight_commands(plan: dict[str, Any], plan_path: Path, *,
+                       subject=None, arguments=None) -> dict[str, Any]:
     """Side-effect-free readiness proof of the exact commands a run can issue.
 
     Probes are limited to ``--version``-style oracles, parse-only launcher
@@ -1102,7 +1110,8 @@ def preflight_commands(plan: dict[str, Any], plan_path: Path) -> dict[str, Any]:
     process enumeration already consumed by the subject. No ``--help`` probe
     of any CLI is issued.
     """
-    subject = _preflight_checks(plan)
+    if subject is None:
+        subject = _preflight_checks(plan)
     cli = plan["cli"]
     planned: list[list[str]] = [
         [str(cli), "--version"],
@@ -1134,16 +1143,47 @@ def preflight_commands(plan: dict[str, Any], plan_path: Path) -> dict[str, Any]:
         launcher = _probe_ps1_launcher(ROOT / "tools" / "validation" / "run_daily_upgrade.ps1",
                                        ["daily", "--plan", str(plan_path)], probe_shell)
         opposite = "capability_skip: run_daily_upgrade.sh requires POSIX sh"
+    runtime = _probe_launcher_runtime(probe_shell, arguments or ["--plan", str(plan_path)])
+    require(runtime["python"] == subject["python"], "launcher Python identity differs")
     return {"probe_shell": probe_shell,
             "planned_official_families": planned,
-            "probe_oracles": ["--version", "launcher print-argv", "read-only process enumeration"],
+            "probe_oracles": ["--version", "launcher print-argv", "launcher Python",
+                              "read-only process enumeration"],
             "help_probes": "none",
             "entry_probe": {"argv": [str(cli), "--version"],
                             "version": subject["cli"]["version"]},
-            "launcher": launcher,
+            "launcher": {**launcher, "runtime": runtime},
             "opposite_platform_launcher": opposite,
             "environment": {"utf8_mode": utf8.stdout.decode("utf-8-sig").strip()},
             "enumeration": subject["host"]["enumeration"]}
+
+
+def _probe_launcher_runtime(shell: str, arguments: list[str]) -> dict[str, Any]:
+    """Run the pinned Python through the native launcher, with no plan execution."""
+    env = _scrubbed_env()
+    env["CG_DAILY_LAUNCHER_PROBE"] = "1"
+    launcher = ROOT / "tools" / "validation" / "run_daily_upgrade"
+    if os.name == "nt":
+        env.update(CG_LAUNCHER_PROBE=str(launcher.with_suffix(".ps1")),
+                   CG_PYTHON_PROBE=sys.executable, CG_ARGUMENTS_PROBE=json.dumps(arguments))
+        probe = (
+            '$ErrorActionPreference = "Stop"\n'
+            '[string[]]$rest = ConvertFrom-Json -InputObject $env:CG_ARGUMENTS_PROBE\n'
+            '& $env:CG_LAUNCHER_PROBE -Python $env:CG_PYTHON_PROBE -Target daily '
+            '-Arguments (@("--probe-runtime") + $rest)\n'
+            'exit $LASTEXITCODE\n')
+        argv = [shell, "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                base64.b64encode(probe.encode("utf-16-le")).decode("ascii")]
+    else:
+        argv = [shell, str(launcher.with_suffix(".sh")), "--python", sys.executable,
+                "daily", "--probe-runtime", *arguments]
+    result = _probe_run(argv, env, timeout=60.0)
+    require(result.returncode == 0, "real launcher Python probe failed")
+    record = adoption.strict_json(result.stdout.decode("utf-8-sig"))
+    require(isinstance(record, dict) and record.get("argv") == arguments
+            and record.get("cwd") == str(ROOT) and record.get("python") == _interpreter_identity(),
+            "real launcher changed the runtime, working directory or arguments")
+    return record
 
 
 def _probe_sh_launcher(launcher: Path, passthrough: list[str],
@@ -1841,7 +1881,8 @@ def _apply_between_turns(plan: dict[str, Any], output: Path, prepared: dict[str,
         journal.close()
 
 
-def apply(plan: dict[str, Any], output: Path, prepared_path: Path) -> dict[str, Any]:
+def apply(plan: dict[str, Any], output: Path, prepared_path: Path, *,
+          before_change=None) -> dict[str, Any]:
     prepared, prepared_sha = _read_bound_result(prepared_path, stage="prepare",
                                                 mode=plan["mode"])
     require(output.is_dir() and not output.is_symlink(),
@@ -1852,6 +1893,9 @@ def apply(plan: dict[str, Any], output: Path, prepared_path: Path) -> dict[str, 
     if prepared.get("status") == "already_current":
         raise UpgradeError("installed version already equals the target; run --verify instead")
     require(prepared.get("status") == "prepared", "prepare receipt is not applicable")
+    if os.path.lexists(output / "one-exit.json"):
+        require(before_change is not None, "continue this supervised batch with --one-exit")
+    marker_sha = base.sha(output / "one-exit.json") if before_change is not None else None
     if plan["mode"] == HOT_MODE and (output / APPLY_NAME).exists():
         completed, _sha = _read_bound_result(output / APPLY_NAME, stage="apply", mode=HOT_MODE)
         require(completed.get("prepared_sha256") == prepared_sha,
@@ -1869,6 +1913,10 @@ def apply(plan: dict[str, Any], output: Path, prepared_path: Path) -> dict[str, 
     # host may have started between prepare and apply, and the fresh
     # apply-time inventory is the deciding observation.
     if prepared["subject"]["installed_before"]["installed"]:
+        if before_change is not None and subject["host"]["status"] == "unknown":
+            from tools.validation.daily_exit_host import desktop_state
+            subject["host"] = desktop_state(plan["desktop_executable"], plan["sandbox_markers"],
+                                            subject["host_tools"], subject["host"])
         host_status = subject["host"]["status"]
         if host_status != "absent":
             raise HostPending(
@@ -1893,6 +1941,8 @@ def apply(plan: dict[str, Any], output: Path, prepared_path: Path) -> dict[str, 
         # again; the stages decide by observed state, not by sequence.
         if current["registered"] and not _same_path(current["market_root"], artifact_str):
             argv = [str(cli), "plugin", "marketplace", "remove", MARKET]
+            if before_change is not None:
+                before_change(journal)
             journal.intent("marketplace_remove", argv)
             result = _run_command(argv, env)
             journal.fact("marketplace_remove", argv, result)
@@ -1914,6 +1964,8 @@ def apply(plan: dict[str, Any], output: Path, prepared_path: Path) -> dict[str, 
             journal.note("marketplace_add", "already registered at the plan artifact")
         else:
             argv = [str(cli), "plugin", "marketplace", "add", artifact_str]
+            if before_change is not None:
+                before_change(journal)
             journal.intent("marketplace_add", argv)
             result = _run_command(argv, env)
             journal.fact("marketplace_add", argv, result)
@@ -1932,6 +1984,8 @@ def apply(plan: dict[str, Any], output: Path, prepared_path: Path) -> dict[str, 
             # remove did not retire it; the official same-identity add is the
             # documented replacement, so proceed and let the readback decide.
             argv = [str(cli), "plugin", "add", ENTRY, "--json"]
+            if before_change is not None:
+                before_change(journal)
             journal.intent("plugin_add", argv)
             result = _run_command(argv, env)
             extra: dict[str, Any] = {}
@@ -1971,10 +2025,14 @@ def apply(plan: dict[str, Any], output: Path, prepared_path: Path) -> dict[str, 
                   "sandbox_services_present": subject["host"]["counts"].get("sandbox_service", 0),
                   "host_status_at_swap": subject["host"]["status"],
                   "pending": ["hook_trust_review", "verify"]}
+        if marker_sha is not None:
+            require(base.sha(output / "one-exit.json") == marker_sha, "supervised batch changed during apply")
+            result["one_exit_sha256"] = marker_sha
         base._write_new(output / APPLY_NAME, result)
-        print(json.dumps({"status": "applied", "stage": "apply",
-                          "version": installed_after["version"],
-                          "hook_trust_pending": installed_after["enabled"] is not True}))
+        if before_change is None:
+            print(json.dumps({"status": "applied", "stage": "apply",
+                              "version": installed_after["version"],
+                              "hook_trust_pending": installed_after["enabled"] is not True}))
         return result
     finally:
         journal.close()
@@ -2217,6 +2275,9 @@ def verify(plan: dict[str, Any], output: Path, prepared_path: Path,
                 "apply result was bound to a different execution identity")
         if plan["mode"] == HOT_MODE:
             _check_hot_journal(plan, subject, prepared_sha, output, apply_result)
+        elif "one_exit_sha256" in apply_result or os.path.lexists(output / "one-exit.json"):
+            from tools.validation.daily_one_exit import check_installed_data
+            check_installed_data(output, prepared_sha, apply_result, _apply_sha)
     cli = Path(subject["cli"]["path"])
     env = _scrubbed_env()
     current = _daily_state(cli, env, "verify")
@@ -2298,6 +2359,7 @@ def verify(plan: dict[str, Any], output: Path, prepared_path: Path,
               "subject_sha256": base.digest(_binding_view(subject)),
               "prepared_sha256": prepared_sha,
               "installed_after": {"registered": current["registered"],
+                                  "market_root": current["market_root"],
                                   "installed": current["installed"],
                                   "version": current["version"],
                                   "enabled": current["enabled"],
@@ -2329,6 +2391,14 @@ def verify(plan: dict[str, Any], output: Path, prepared_path: Path,
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["--probe-runtime"]:
+        print(json.dumps({"argv": argv[1:], "cwd": str(Path.cwd().resolve()),
+                          "python": _interpreter_identity()}))
+        return 0
+    if os.environ.get("CG_DAILY_LAUNCHER_PROBE"):
+        print("daily_upgrade=refused; launcher probe flag lost", file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True,
@@ -2341,6 +2411,14 @@ def main(argv: list[str] | None = None) -> int:
     action.add_argument("--verify", action="store_true")
     action.add_argument("--resume", action="store_true",
                         help="thin same-command continuation over the batch's receipts")
+    action.add_argument("--one-exit", action="store_true",
+                        help="prepare, wait for normal quit, back up, swap, verify and reopen Desktop")
+    parser.add_argument("--open-terminal", action="store_true",
+                        help="with --one-exit: hand off to a separate native terminal before quitting")
+    parser.add_argument("--no-reopen", action="store_true",
+                        help="with --one-exit: leave Desktop closed")
+    parser.add_argument("--review-minutes", type=int,
+                        help="with --one-exit: wait for official Hook review (0-60, default 10)")
     action.add_argument("--rebind", action="store_true",
                         help="controlled host re-identification for an unstarted batch")
     parser.add_argument("--prepared-result", type=Path)
@@ -2355,10 +2433,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--verify-output requires --verify")
     if args.wait and not args.resume:
         parser.error("--wait requires --resume")
-    if args.wait and not 1 <= args.wait_minutes <= WAIT_MINUTES_MAX:
+    if (args.open_terminal or args.no_reopen or args.review_minutes is not None) and not args.one_exit:
+        parser.error("--open-terminal, --no-reopen and --review-minutes require --one-exit")
+    if args.review_minutes is not None and not 0 <= args.review_minutes <= 60:
+        parser.error("--review-minutes must be between 0 and 60")
+    if (args.wait or args.one_exit) and not 1 <= args.wait_minutes <= WAIT_MINUTES_MAX:
         parser.error("--wait-minutes must be between 1 and %d" % WAIT_MINUTES_MAX)
-    if not args.wait and args.wait_minutes != WAIT_MINUTES_DEFAULT:
-        parser.error("--wait-minutes requires --wait")
+    if not (args.wait or args.one_exit) and args.wait_minutes != WAIT_MINUTES_DEFAULT:
+        parser.error("--wait-minutes requires --wait or --one-exit")
     if args.apply or args.verify:
         prepared = args.prepared_result or (args.output / PREPARE_NAME)
     elif args.rebind:
@@ -2371,6 +2453,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         require(args.output.is_absolute(), "output must be an absolute path")
         plan_path = base._absolute_real(str(args.plan), "plan", file=True)
+        if args.one_exit:
+            from tools.validation.daily_one_exit import run
+            return run(args, argv, plan_path)
         plan = _load_plan(plan_path)
         if args.preflight:
             preflight_action(plan, args.output)
@@ -2395,6 +2480,8 @@ def main(argv: list[str] | None = None) -> int:
             return resume(plan, args.output,
                           wait_minutes=args.wait_minutes if args.wait else None)
         else:
+            if args.prepared_result is None:
+                prepared = _resolve_prepare_receipt(args.output, strict=True)
             require(prepared is not None, "prepared result required")
             result = verify(plan, args.output, prepared, args.verify_output)
             return 0 if result["status"] == "passed" else 1
