@@ -4,6 +4,20 @@
 
 版本从新到旧排列。正式发布的版本见 [GitHub Releases](https://github.com/GreenLv/codex-context-guard/releases)，测试结果和平台范围见[本地验收记录](docs/LOCAL_ACCEPTANCE.md)。[原始详细更新日志](https://github.com/GreenLv/codex-context-guard/blob/1d5a0a0e5ddbefad5ee7fca778793d56b83d4081/CHANGELOG.zh-CN.md)保留了此前逐项记录的实现和验证过程。
 
+## 0.19.1 — 2026-12-25
+
+### 主要改进
+
+- **等待下载结束时，不再误触发整项完成提醒。** 如果 Codex 回复“等当前任务下载完成后，我会复测”，Guard 会保留未完成的任务。若回复里另有整项完成声明，Guard 仍会核对等待条件是否解除、完成证据是否充分。
+
+### 变更
+
+- **从 0.19.0 升级需要正常退出 Codex。** 已有会话无需迁移。若写入曾中断，先用原版本恢复，再打开独立终端按[升级指南](docs/UPGRADE_0_19_1.zh-CN.md)准备切换。工具会等待你正常退出，若需要审核 Hook，审核后可继续核验。
+
+### 验证
+
+[验收报告](https://github.com/GreenLv/codex-context-guard/releases/download/v0.19.1/context-guard-0.19.1-acceptance.json)分别记录历史案例回放和 macOS、Windows 对同一份 ZIP 的隔离安装检查。日常客户端是否加载新版、原有任务是否成功续接，需要在升级后单独核实。
+
 ## 0.19.0 — 2026-12-13
 
 ### 主要改进

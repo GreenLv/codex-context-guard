@@ -66,7 +66,7 @@ except ModuleNotFoundError as exc:
     instruction_text = _instruction_module.instruction_text
     locator_masked_text = _instruction_module.locator_masked_text
 
-PRODUCT_VERSION = "0.19.0"
+PRODUCT_VERSION = "0.19.1"
 SCHEMA_VERSION = 13
 # Schema 9 migrates through the schema-10 work-unit lifecycle and the
 # schema-11 wait-condition upgrade into schema 12; 7/8 stay read-only
@@ -931,6 +931,14 @@ COMPLETION_RE = re.compile(
     r"(?:测试|校验|验证|检查|回归|技能).{0,12}(?:已)?(?:全部|全量|均)?通过)",
     re.IGNORECASE,
 )
+# Retain the bounded, greedy scan for noun phrases such as 修复工作.
+# Stop at a temporal boundary so a later predicate (e.g. 已完成记录)
+# or an adjacent task cannot donate its verb to the first subject.
+_ZH_PREDICATE = r"(?:完成|结束|解决|修复)"
+_ZH_CLAUSE_CHAR = (
+    rf"(?!{_ZH_PREDICATE}(?:\*\*|__)?[ \t]*了?(?:之?[前后]|以[前后]|时|等|待))"
+    r"(?!(?:整个|整体|全部|所有|本次|当前)(?:任务|工作|需求|计划|项目))[^。！？!?;；\n,，]"
+)
 WHOLE_COMPLETION_RE = re.compile(
     r"^\s*(?:done|complete[dn]?|finished|resolved|fixed)\s*[.!。！]?\s*$|"
     r"^\s*(?:(?:the|this)\s+)?(?:task|request|plan|project|work)\s+"
@@ -948,11 +956,23 @@ WHOLE_COMPLETION_RE = re.compile(
     r"\s+(?:(?:is|are)\s+|(?:has|have)\s+been\s+)?"
     r"(?:done|complete[dn]?|finished|resolved|fixed|satisfied)\b|"
     r"(?:整个|整体|全部|所有|本次|当前)(?:任务|工作|需求|计划|项目)"
-    r"[^。！？!?;；\n,，]{0,16}(?:已|已经|均已|全部)?(?:完成|结束|解决|修复)|"
-    r"(?:任务|工作|需求|计划|项目)[^。！？!?;；\n,，]{0,12}(?:已|已经|均已|都|全部|整体)"
-    r"(?:完成|结束|解决|修复)|"
+    rf"(?:{_ZH_CLAUSE_CHAR}){{0,16}}(?:已|已经|均已|全部)?{_ZH_PREDICATE}|"
+    rf"(?:任务|工作|需求|计划|项目)(?:{_ZH_CLAUSE_CHAR}){{0,12}}(?:已|已经|均已|都|全部|整体){_ZH_PREDICATE}|"
     r"^\s*(?:已完成|全部完成|任务完成|搞定了)\s*[。！!]?\s*$",
     re.IGNORECASE | re.DOTALL,
+)
+# Match at the predicate edges only. An unrelated wait in the same reply
+# cannot retract an assertion. 后续 and 后台, for example, start nouns.
+_ZH_WAIT_PREFIX = re.compile(
+    r"(?:等待|等到|直到|待到|(?:^|[，,：:\s请需先要再尚得正还须让]|可以|需要|继续|正在)[等待])\s*(?:\*\*|__)?$"
+)
+_ZH_TEMPORAL_SUFFIX = re.compile(
+    r"^(?:\*\*|__)?\s*(?:了\s*)?(?:之后|以后|之前|以前|"
+    r"[后时](?=$|[，,\s]|再|就|才|请|另|便|先|我|将|会|即可|继续|执行|进行|检查|通知|复测|处理(?=剩余|其他|后续)))"
+)
+_ZH_TRANSFER_STATUS = re.compile(
+    r"(?:任务|工作|需求|计划|项目)(?:\*\*|__)?\s*的?(?:文件|数据|资源)?(?:下载|上传|传输)\s*"
+    r"(?:均已|已经|已|都)?(?:全部|整体)?(?:完成|结束)$"
 )
 FIRST_PERSON_COMPLETION_ASSERTION_RE = re.compile(
     r"\b(?:I|we)\s+(?:now\s+)?"
@@ -14151,6 +14171,9 @@ def _stop_claim_speech_act(
     source = _stop_completion_source(text, match, regions)
     if source is not None:
         return source
+    if (match.group(0).endswith(("完成", "结束", "解决", "修复"))
+            and (_ZH_WAIT_PREFIX.search(prefix) or _ZH_TEMPORAL_SUFFIX.match(tail))):
+        return "hypothetical"
     asserted = bool(FIRST_PERSON_COMPLETION_ASSERTION_RE.search(prefix))
     if not asserted:
         if (NONASSERTIVE_COMPLETION_CONTEXT_RE.search(prefix)
@@ -14171,6 +14194,8 @@ def _stop_claim_subject(
     lower = _stop_source_context_start(text, match.start(), match.end(), regions)
     prefix = text[lower:match.start()]
     claim = match.group(0)
+    if _ZH_TRANSFER_STATUS.search(claim):
+        return "subordinate_external", "reply_subject"
     # Explicit unit identity uses existing state, never a guessed title.
     named = re.findall(r"WU[0-9]+(?![0-9])", re.split(r"[,，;；]", prefix)[-1] + claim)
     if named:

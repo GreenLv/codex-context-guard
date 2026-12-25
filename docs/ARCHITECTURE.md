@@ -5,6 +5,16 @@ boundary of that candidate. Later releases may include the same implementation;
 see [versioning](VERSIONING.md) and [compatibility](COMPATIBILITY.md) for the
 released behavior and upgrade boundaries.
 
+## 0.19.1 — 2026-12-25
+
+When a reply says a check will run after an operation finishes, the Stop
+interpreter uses the words around the completion phrase to identify the
+condition. An explicit status for an external transfer can describe that
+operation while the current work remains open. Each claim is assessed on
+its own, so a wait sentence cannot hide a separate whole-task completion
+claim. The existing completion checks still apply to that claim. This
+changes reply interpretation and introduces no new persisted fields.
+
 ## 0.19.0
 
 Prompt intake runs under the session lock. After publishing immutable

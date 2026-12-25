@@ -4,6 +4,20 @@
 
 Versions are listed newest first. See [GitHub Releases](https://github.com/GreenLv/codex-context-guard/releases) for published versions and [local acceptance](docs/LOCAL_ACCEPTANCE.md) for test results and platform limits. The [original detailed changelog](https://github.com/GreenLv/codex-context-guard/blob/1d5a0a0e5ddbefad5ee7fca778793d56b83d4081/CHANGELOG.md) preserves the earlier implementation and validation notes.
 
+## 0.19.1 — 2026-12-25
+
+### Highlights
+
+- **Wait for a download without a false completion warning.** A Chinese reply such as “等当前任务下载完成后，我会复测” (“I’ll retest once the current download finishes”) leaves the task open. If the reply also says the whole task is done, Guard still checks pending waits and evidence.
+
+### Changes
+
+- **Upgrading from 0.19.0 requires a normal exit.** Sessions need no migration. Recover any interrupted write with the version that staged it. With Codex open, prepare the switch using the [upgrade guide](docs/UPGRADE_0_19_1.md). The optional tool can wait for one normal exit and resume verification after Hook review.
+
+### Validation
+
+The [acceptance report](https://github.com/GreenLv/codex-context-guard/releases/download/v0.19.1/context-guard-0.19.1-acceptance.json) separates historical replays from isolated installation checks of the same ZIP on macOS and Windows. Check Desktop loading and task continuity separately after upgrading.
+
 ## 0.19.0 — 2026-12-13
 
 ### Highlights

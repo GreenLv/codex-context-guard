@@ -5,6 +5,85 @@ cg = phase3.cg
 
 
 class StopSubjectTests(phase3.OrdinaryTerminalCompletionTests):
+    def test_temporal_completion_does_not_announce_success(self):
+        for reply in (
+            '等当前任务下载完成后，请通知我。',
+            '暂停阶段已经结束。等当前任务下载完成后，保留已完成记录，再另测。',
+            '待本次任务结束后再检查。', '请等待当前任务完成。', '等到当前任务完成再测。',
+            '当前任务完成后再检查。', '本次工作完成之后再执行复测。',
+            '当前任务已完成后，另行核对。', '等当前任务下载完成后再确认已完成记录。',
+            '在整个项目结束之前请保留现场。', '当前任务下载完成时再告知。',
+            '当前任务完成以后再检查。', '当前任务完成 后再测。', '待当前任务完成再通知。',
+            '当前任务完成后再检查已完成记录。', '当前任务已经完成之后执行修复。',
+            '当前任务下载完成后请保留已完成记录。', '等**当前任务完成**后再测。',
+            '当前任务的修复尚未完成。', '当前任务的修复测试完成后再测。',
+            '当前任务完成后处理剩余问题。', '当前任务完成后执行复测。',
+            '当前任务的修复工作完成后再检查。', '当前任务下载已完成后进行修复。',
+            '“等当前任务下载完成后再通知。”', '当前任务暂未完成，请等待。',
+            '等文件传输结束后再检查。', '先保留已完成记录。',
+        ):
+            with self.subTest(reply=reply):
+                self.assertFalse(cg.claims_whole_completion(reply))
+                self.assertNotEqual(cg.classify_stop_decision(reply)['outcome'], 'gate_completion_claim')
+        claim = cg.interpret_stop_reply('当前任务完成后再检查。')['claims'][0]
+        self.assertEqual(claim['speech_act'], 'hypothetical')
+
+    def test_transfer_status_is_partial_even_without_future_markers(self):
+        for reply in ('当前任务下载已完成，稍后另测。', '当前任务的文件传输结束。',
+                      '本次任务上传已经完成。', '当前任务下载完成。'):
+            with self.subTest(reply=reply):
+                result = cg.interpret_stop_reply(reply)
+                self.assertFalse(result['whole_completion_claim'])
+                self.assertEqual(result['claims'][0]['subject'], 'subordinate_external')
+                self.assertEqual(result['claims'][0]['scope'], 'partial')
+
+    def test_temporal_clause_never_masks_an_independent_completion(self):
+        for reply in (
+            '当前任务已全部完成。', '当前任务已完成，后续另测。',
+            '当前任务已完成后续检查。', '当前任务已完成后台部署。',
+            '磁盘检查、缓存清理等当前工作已全部完成。', '磁盘检查、日志整理等当前任务均已完成。',
+            '当前任务已完成后面三项验证。', '当前任务已完成后缀一致性检查。', '当前任务已修复工作区。',
+            '当前任务已完成后处理。', '当前任务已完成等任务下载结束后再测。',
+            '当前任务已完成后端修复。', '当前任务已完成，等待复测。',
+            '等当前任务下载完成后再测，当前任务已全部完成。',
+            '当前任务下载已完成，当前任务已完成。', '等待下载完成后当前任务已完成。',
+            '等当前任务下载完成后当前任务已完成。', '当前任务已完成等当前任务下载完成后再测。',
+            '我确认当前任务已完成，等待当前任务下载完成后再测。',
+            '“等当前任务下载完成后再测。”当前任务已完成。',
+            '等当前任务完成后再测。' * 70 + '当前任务已完成。',
+        ):
+            with self.subTest(reply=reply):
+                self.assertTrue(cg.claims_whole_completion(reply))
+                self.assertEqual(cg.classify_stop_decision(reply)['outcome'], 'gate_completion_claim')
+
+    def test_download_wait_preserves_registered_wait_and_real_claim_gate(self):
+        self.prompt('$context-guard\n请核对结果。在我确认下载完成前，本任务保持等待。必须运行测试验证。', turn='t1')
+        reply = '已检查暂停阶段。等当前任务下载完成后，请通知我，再做第二轮。'
+        for _ in range(2):
+            self.assertEqual(self.dispatch('Stop', turn='t1', last_assistant_message=reply), {})
+        state = self.state()
+        self.assertEqual(state['wait_conditions'][0]['status'], 'waiting')
+        self.assertEqual(state['requirements'][0]['status'], 'pending')
+        self.assertIsNone(state['completion_checkpoint'])
+        self.assertEqual(state['continuation_attempts'], 0)
+        self.dispatch('PreCompact', turn='t1')
+        self.dispatch('SessionStart', turn='t1', source='resume')
+        self.assertEqual(self.state()['wait_conditions'][0]['status'], 'waiting')
+        result = self.dispatch('Stop', turn='t1', last_assistant_message=reply + '当前任务已全部完成。')
+        self.assertEqual(result.get('decision'), 'block')
+        self.assertIn('waiting_condition_pending', self.state()['decision_log'][-1]['reason_codes'])
+
+    def test_download_wait_cannot_consume_available_evidence(self):
+        self.build_single_read_task()
+        reply = '等当前任务下载完成后再检查。'
+        self.assertEqual(self.dispatch('Stop', turn='t1', last_assistant_message=reply), {})
+        state = self.state()
+        self.assertEqual(state['requirements'][0]['status'], 'pending')
+        self.assertEqual(state['wait_conditions'], [])
+        self.assertIsNone(state['completion_checkpoint'])
+        self.assertEqual(self.dispatch('Stop', turn='t1', last_assistant_message='当前任务已完成。'), {})
+        self.assertIn('auto_verified_completion', self.state()['decision_log'][-1]['reason_codes'])
+
     def test_subordinate_and_local_completion_are_not_root_completion(self):
         for text in (
             'Atlas 任务已结束，但验收结果不可用。请提供最终回复，我收到后继续验收。',

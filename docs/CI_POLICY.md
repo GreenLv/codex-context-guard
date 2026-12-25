@@ -1,6 +1,6 @@
 # CI coverage policy
 
-This snapshot describes version 0.19.0. For later changes, see the
+This snapshot describes 0.19.1. For later changes, see the
 [current source policy](https://github.com/GreenLv/codex-context-guard/blob/main/tools/validation/CI_POLICY.md).
 
 A manual full-profile run builds a manifest-exact candidate ZIP only after

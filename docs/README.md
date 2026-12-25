@@ -3,6 +3,7 @@
 ## Install, upgrade or manage task data
 
 - [Install and try Context Guard](../README.md) · [简体中文](../README.zh-CN.md)
+- [Upgrade from 0.19.0 to 0.19.1](UPGRADE_0_19_1.md) · [简体中文](UPGRADE_0_19_1.zh-CN.md). Prepare while Codex is open, then quit normally to switch.
 - [Upgrade from 0.18.0 to 0.19.0](UPGRADE_0_19_0.md) · [简体中文](UPGRADE_0_19_0.zh-CN.md). This switch requires the stopped-client route. For earlier versions and entries, see the [0.18.0 guide](UPGRADE_0_18_0.md) · [简体中文](UPGRADE_0_18_0.zh-CN.md) and its earlier guides before choosing a route.
 - [Session storage and cleanup](SESSION_STORAGE.md) explains where records live, how to preview cleanup, and how to keep an old task working.
 - [Privacy](PRIVACY.md) explains what stays on your machine and what a redacted export can contain.

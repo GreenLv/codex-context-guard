@@ -1,10 +1,10 @@
 {
   "schema": "incident-case-coverage/v2",
-  "library_commit": "affd53f5b7a771b560f0632b702a1172b8751dcd",
+  "library_commit": "782e3179194c965498f986d0a9d1dc5fb9ceaf6b",
   "denominator": {
     "case_registry": {
-      "records": 79,
-      "active": 58
+      "records": 80,
+      "active": 59
     },
     "legacy_source": {
       "records": 16,
@@ -1599,6 +1599,27 @@
       "missing_evidence": [],
       "owner": "development (0.17.0 candidate)",
       "note": "macOS source evidence only: the executed oracles are source-level semantic and adapter executions, not native Host turns. Native cross-platform acceptance and the release gate remain separate pending stages; this row never waives them."
+    },
+    {
+      "id": "CGI-20261221-codex-download-wait-stop",
+      "lineage": "case-registry",
+      "status": "active",
+      "title": "Stop 将等待下载结束的中文条件句误判为整项工作已完成",
+      "runtime": "codex",
+      "platform": "windows",
+      "family": "stop-conditional-whole-completion",
+      "current_contract": "A future condition or external transfer status cannot certify the whole request.",
+      "trigger": "A pause check ends while a transfer is still pending. The reply describes when to run the next check.",
+      "positive": "Repeated Stop preserves the registered wait and outstanding work. A conditional reply cannot consume an available proof.",
+      "negative": "An independent completion claim in either order still requires evidence and respects the outstanding wait.",
+      "test_locator": "tests/test_cg122_stop_subject.py::StopSubjectTests::test_temporal_completion_does_not_announce_success and ::test_transfer_status_is_partial_even_without_future_markers and ::test_temporal_clause_never_masks_an_independent_completion and ::test_download_wait_preserves_registered_wait_and_real_claim_gate and ::test_download_wait_cannot_consume_available_evidence",
+      "final_verdict": "executed_pass",
+      "source_result": "passed",
+      "macos_result": "passed",
+      "windows_result": "passed",
+      "missing_evidence": [],
+      "owner": "release coordinator",
+      "note": "Platform results cover synthetic classifier and Stop dispatch tests. They do not reconstruct a live session."
     }
   ],
   "legacy": [

@@ -5,6 +5,21 @@ Earlier candidate sections retain their original pending gates and failures;
 later outcomes do not retroactively change those observations. For the public
 release identity, follow the version's GitHub Release separately.
 
+## 0.19.1 — release-source evidence (2026-12-25)
+
+The regression checks a Chinese reply that defers a second test until a
+download finishes. Repeated Stop events must keep a registered wait active.
+Even when a matching proof exists, the conditional sentence alone cannot
+close the task. A separate completion claim still triggers verification.
+
+The historical inventory includes 50 direct cases and 17 analogous checks.
+The latter test shared behavior in Codex only. A retired case remains
+outside the active set, with its independent diagnostic control retained.
+The [acceptance report](https://github.com/GreenLv/codex-context-guard/releases/download/v0.19.1/context-guard-0.19.1-acceptance.json)
+identifies the source, ZIP and separate platform results. An isolated
+installation cannot establish loading in a daily Desktop client or
+continuation of an existing task.
+
 ## 0.19.0 — release-source evidence (2026-12-13)
 
 Source regressions cover interrupted input, edit and readback ordering,

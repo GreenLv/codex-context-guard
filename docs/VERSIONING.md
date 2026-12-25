@@ -4,6 +4,14 @@ The release entries begin with the newest version. Historical candidate
 sections preserve the status of their specific source revision at the time of
 review; a later release of the same version does not change that evidence.
 
+## 0.19.1 — 2026-12-25
+
+This patch changes Chinese reply interpretation when checking whether Codex
+claims the whole task is done. The state schema stays at 13, Stop at 5.0.0
+and proof at 1.0.0. The nine Hook events and both launcher forms stay the
+same. No session migration is introduced. The runtime differs by more than
+version fields, so the [stopped-client upgrade](UPGRADE_0_19_1.md) applies.
+
 ## 0.19.0 — 2026-12-13
 
 Version 0.19.0 keeps private state schema 13, Stop 5.0.0 and proof

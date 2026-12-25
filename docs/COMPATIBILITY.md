@@ -4,6 +4,18 @@ The newest section describes the current release. Older version sections retain
 their original compatibility and acceptance boundaries; a pending item in a
 historical section describes that point in time.
 
+## 0.19.1 — 2026-12-25
+
+Version 0.19.1 keeps Python 3.10 or newer, the existing task state format and
+all nine Hook events. Upgrading from 0.19.0 requires no session migration.
+Finish any pending write with the runtime that staged it before upgrading.
+
+The [upgrade guide](UPGRADE_0_19_1.md) uses the stable marketplace entry and a
+stopped-client switch on macOS and Windows. Changes to Stop interpretation
+exceed the version-only rule for upgrades while Codex stays open. Normal Hook
+review may be needed after switching. See [local acceptance](LOCAL_ACCEPTANCE.md)
+for the scope and status of package, host and task checks.
+
 ## 0.19.0 — 2026-12-13
 
 Version 0.19.0 keeps the Python 3.10+ standard-library runtime and all

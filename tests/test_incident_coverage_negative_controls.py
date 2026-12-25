@@ -215,14 +215,14 @@ class RetiredCaseControls(unittest.TestCase):
         self.assertEqual(cic.validate_coverage(self.index, self.coverage), [])
         self.assertEqual(self.row["status"], "retired")
         self.assertEqual(self.record["status"], "retired")
-        self.assertEqual(self.index["case_registry"]["active_case_count"], 58)
+        self.assertEqual(self.index["case_registry"]["active_case_count"], 59)
         self.assertEqual(self.index["legacy_source"]["active_case_count"], 8)
         errors = []
         with mock.patch.object(cic, "WINDOWS_NOT_REQUIRED_FROZEN",
                                set(self.index["windows_not_required_case_ids"])):
             verdicts = cic.validate_rows(self.coverage["cases"] + self.coverage["legacy"],
                                          REPO_ROOT, errors)
-        self.assertEqual(sum(verdicts.values()), 66)
+        self.assertEqual(sum(verdicts.values()), 67)
         self.assertNotIn("excluded_incomplete", verdicts)
         self.assertEqual(errors, [])
 

@@ -1,11 +1,11 @@
 {
   "schema": "incident-library-index/v3",
-  "library_commit": "affd53f5b7a771b560f0632b702a1172b8751dcd",
-  "frozen_at": "2026-11-06",
+  "library_commit": "782e3179194c965498f986d0a9d1dc5fb9ceaf6b",
+  "frozen_at": "2026-12-25",
   "description": "Per-record identity pins for the anonymized historical incident corpus (bound to the frozen source snapshot). Generated verbatim from the library files; the coverage validator compares case ids, titles, families, runtimes, statuses and successor lineages record by record, never by count alone. Rejected intakes (cgeval-rejected-intakes/v1) are pinned separately by exact SHA-256: they are never coverage rows or denominator members, and each names an active successor.",
   "case_registry": {
-    "raw_record_count": 79,
-    "active_case_count": 58,
+    "raw_record_count": 80,
+    "active_case_count": 59,
     "records": {
       "CGI-20260913-codex-archive-009": {
         "title": "旧契约下缺少动作前授权判定",
@@ -745,6 +745,15 @@
         "platform": "macos",
         "supersedes": "CGI-20261105-codex-transcript-large-row-poisoning",
         "record_sha256": "11c7dde475f338a0c53e01f0a2d12c74169a5e5e646fe39a188259357a75bb47",
+        "status": "active"
+      },
+      "CGI-20261221-codex-download-wait-stop": {
+        "title": "Stop 将等待下载结束的中文条件句误判为整项工作已完成",
+        "family": "stop-conditional-whole-completion",
+        "runtime": "codex",
+        "platform": "windows",
+        "supersedes": null,
+        "record_sha256": "6ee0c4fb8a6cf77d60f497141d423b556382f1c5546a96034b8768cd8d81e90c",
         "status": "active"
       }
     }
