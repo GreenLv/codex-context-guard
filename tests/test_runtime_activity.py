@@ -63,9 +63,37 @@ class Classification(unittest.TestCase):
         self.assertEqual(activity._reconcile({}, {})["status"], "clear")
 
     def test_ps_ignores_exact_self_pid_and_detects_child(self):
-        line = "10 3 501 Sun Nov 15 05:00:01 2026 python3 " + self.path + " hook\n"
+        line = "10 3 501 python3 " + self.path + " hook\n"
         self.assertEqual(activity._parse_ps(line.encode(), {10}, [self.slot], self.inline), {})
         self.assertEqual(activity._parse_ps(line.encode(), set(), [self.slot], self.inline)[10]["category"], "runtime_python")
+
+    def test_snapshot_does_not_depend_on_localized_start_columns(self):
+        command = ("python3 " + self.path + " hook").encode()
+        for stamp in ("星期五 12月25日 08:00:00 2026", "금 12 25 08 시 00 2026"):
+            def query(argv, *, utf8_ps=False):
+                self.assertTrue(utf8_ps)
+                date = (stamp + " ").encode() if "lstart" in argv[-1] else b""
+                return 90, 0, b"17 3 501 " + date + command + b"\n"
+
+            with self.subTest(stamp=stamp), mock.patch.object(activity, "_query", side_effect=query), \
+                    mock.patch.object(activity, "_darwin_identity", return_value={"ppid": 3, "start": "1.123456"}):
+                rows = activity._ps_snapshot("/bin/ps", [self.slot], self.inline)
+                self.assertEqual(rows[17]["category"], "runtime_python")
+                self.assertEqual(rows[17]["start"], "1.123456")
+
+    def test_empty_truncated_and_duplicate_snapshots_never_prove_idle(self):
+        for raw in (b"", b"\n", b"2 0 501 python3 /trunc", b"2 0 501 broken\x00name\n", b"2 0 501  \n", b"2 0 x other\n", b"7 0 0 a\n7 1 501 b\n",
+                    b"2 0 501 a\n2 0 501 b\n", "２ 0 501 other\n".encode()):
+            with self.subTest(raw=raw), self.assertRaises(activity.ObservationError):
+                activity._parse_ps(raw, {7}, [self.slot], self.inline)
+
+    def test_missing_or_changed_native_identity_is_unknown(self):
+        raw = ("17 3 501 python3 " + self.path + "\n").encode()
+        for identity in (None, {"ppid": 8, "start": "1.123456"}):
+            with mock.patch.object(activity, "_query", return_value=(90, 0, raw)), \
+                    mock.patch.object(activity, "_darwin_identity", return_value=identity):
+                rows = activity._ps_snapshot("/bin/ps", [self.slot], self.inline)
+                self.assertEqual(activity._reconcile(rows, rows)["status"], "unknown")
 
     def test_missing_verified_hooks_is_unknown(self):
         result = self.observe(Path('/unavailable/profile'), '0.17.3', {'ps': {'path': '/bin/ps'}})
@@ -217,11 +245,12 @@ class NativeMac(unittest.TestCase):
     def test_clear_and_owned_python_positive(self):
         with tempfile.TemporaryDirectory(prefix='cg-activity-fixture-') as tmp:
             home = Path(tmp).resolve()
+            home = home / '路径'
             slot = home / 'plugins/cache/codex-context-guard/context-guard/0.17.3'
             script = slot / 'scripts/cg_hook.py'
             script.parent.mkdir(parents=True)
             ready = home / 'ready'
-            script.write_text('import pathlib,sys,time\npathlib.Path(sys.argv[1]).touch()\ntime.sleep(4)\n')
+            script.write_text('import pathlib,sys,time\npathlib.Path(sys.argv[1]).touch()\ntime.sleep(6)\n')
             args = {'ps': {'path': '/bin/ps'}}
             before = self.await_clear(home, '0.17.3', args, hooks=hooks())
             self.assertEqual(before['status'], 'clear', before)
@@ -231,9 +260,13 @@ class NativeMac(unittest.TestCase):
                 while not ready.exists() and time.monotonic() < deadline:
                     time.sleep(.02)
                 self.assertTrue(ready.exists())
-                during = activity.observe(home, '0.17.3', args, hooks=hooks())
-                self.assertIn(during['status'], ('active', 'unknown'), during)
-                self.assertTrue(any(row['pid'] == child.pid for row in during['candidates']))
+                for locale in ("C", "zh_CN.UTF-8", "ko_KR.UTF-8"):
+                    with self.subTest(locale=locale), mock.patch.dict(os.environ, LC_ALL=locale):
+                        during = activity.observe(home, '0.17.3', args, hooks=hooks())
+                        self.assertEqual(os.environ["LC_ALL"], locale)
+                        self.assertIn(during['status'], ('active', 'unknown'), during)
+                        self.assertTrue(any(row['pid'] == child.pid and row['category'] == 'runtime_python'
+                                            for row in during['candidates']), during)
                 self.assertEqual(child.wait(timeout=8), 0)
                 after = self.await_clear(home, '0.17.3', args, hooks=hooks())
                 self.assertEqual(after['status'], 'clear', after)

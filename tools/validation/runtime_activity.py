@@ -39,9 +39,14 @@ def _scrub_env():
             and not re.search(r"TOKEN|PASSWORD|SECRET|API_KEY|ACCESS_KEY|CREDENTIAL", k, re.I)}
 
 
-def _query(args: list[str]) -> tuple[int, int, bytes]:
+def _query(args: list[str], *, utf8_ps: bool = False) -> tuple[int, int, bytes]:
+    env = _scrub_env()
+    if utf8_ps:
+        # Darwin ps renders non-ASCII paths as escape sequences in the C locale.
+        # Only the query child needs a UTF-8 character set.
+        env["LC_ALL"] = "en_US.UTF-8"
     owned = OwnedProcess.spawn(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, env=_scrub_env())
+                               stderr=subprocess.DEVNULL, env=env)
     child = owned.process
     timed_out = False
     try:
@@ -154,30 +159,37 @@ def _posix_classify(command: str, slots: list[str], inline: list[str], depth: in
 def _parse_ps(raw: bytes, excluded: set[int], slots: list[str], inline: list[str]) -> dict[int, dict]:
     if len(raw) > MAX_BYTES:
         raise ObservationError("process snapshot too large")
+    if not raw.endswith(b"\n") or b"\x00" in raw or b"\r" in raw:
+        raise ObservationError("incomplete process snapshot")
     rows = {}
-    for line in raw.decode("utf-8", "surrogateescape").splitlines():
-        fields = line.split(None, 8)
-        if len(fields) != 9 or not all(x.isdigit() for x in fields[:3]):
+    seen = set()
+    for line in raw.splitlines():
+        fields = line.split(None, 3)
+        if len(fields) != 4 or not all(x.isdigit() and len(x) <= 10 for x in fields[:3]):
             raise ObservationError("unparseable process snapshot")
         pid, ppid, uid = map(int, fields[:3])
+        if pid in seen:
+            raise ObservationError("duplicate process identity")
+        seen.add(pid)
         if pid in excluded:
             continue
-        if pid in rows:
-            raise ObservationError("duplicate process identity")
-        category = _posix_classify(fields[8], slots, inline)
+        command = fields[3].decode("utf-8", "surrogateescape")
+        category = _posix_classify(command, slots, inline)
         # ps cannot reveal an inaccessible same-user command. Other-user
         # processes with an unreadable name are not asserted to be this
         # user's runtime; actual readable exact paths remain candidates.
         if category == "ambiguous_unreadable_command" and uid != os.getuid():
             category = None
         if category:
-            rows[pid] = {"pid": pid, "ppid": ppid, "start": " ".join(fields[3:8]),
+            rows[pid] = {"pid": pid, "ppid": ppid, "start": None,
                          "category": category}
     return rows
 
 
 def _ps_snapshot(ps: str, slots: list[str], inline: list[str]) -> dict[int, dict]:
-    query_pid, returncode, raw = _query([ps, "-axww", "-o", "pid=,ppid=,uid=,lstart=,command="])
+    # lstart has a locale-dependent field count. Use only the kernel start
+    # time below so a translated date can never shift the command boundary.
+    query_pid, returncode, raw = _query([ps, "-axww", "-o", "pid=,ppid=,uid=,command="], utf8_ps=True)
     if returncode != 0:
         raise ObservationError("process query failed")
     rows = _parse_ps(raw, {os.getpid(), query_pid}, slots, inline)

@@ -209,8 +209,17 @@ class Supervisor:
         binding = {"schema": "cg-daily-one-exit/v1",
                    "original_prepare_sha256": base.sha(self.output / daily.PREPARE_NAME),
                    "plan_sha256": base.digest(self.plan), "old": self.old}
+        # Bind the complete registration across restarts, even if a previous
+        # run stopped between marketplace commands. Never store live PIDs.
+        self.registration = host.registered_app(Path(self.plan["desktop_executable"]))
+        if self.registration is not None:
+            binding["store_registration_sha256"] = base.digest(
+                [self.registration.package, self.registration.entries])
         if os.path.lexists(marker):
-            require(base._read_json(marker) == binding, "supervised batch inputs changed")
+            saved = base._read_json(marker)
+            require(saved.get("store_registration_sha256") == binding.get("store_registration_sha256"),
+                    "Desktop registration changed since this batch began")
+            require(saved == binding, "supervised batch inputs changed")
         else:
             require(not self.started, "cannot adopt an interrupted manual apply")
             base._write_durable_new(marker, binding)
@@ -250,9 +259,8 @@ class Supervisor:
         if desktop["status"] == "running" and not self.args.no_reopen:
             self.reopen_target = host.activation(self.live)
             kind, name = self.reopen_target
-            self.registration = name if kind == "appx" else None
-        else:
-            self.registration = host.registered_app(Path(self.plan["desktop_executable"]))
+            require((name.registration if kind == "appx" else None) == self.registration,
+                    "Desktop registration changed before shutdown")
         self.stage = "wait"
         if status == "running" or desktop["status"] == "running":
             _show("Ready. Quit Desktop and separate Codex CLI sessions normally once. "
@@ -273,8 +281,6 @@ class Supervisor:
                 backup.require_unchanged(self.data, self.output, self.backup)
             else:
                 backup.confirm(self.data, self.output, self.backup)
-            require(host.registered_app(Path(self.plan["desktop_executable"])) == self.registration,
-                    "Desktop registration changed before the switch, review the installed package")
             require(self._activity() == "clear", "old Hooks resumed before the switch")
             receipt = (self.output / self.backup["archive"]).with_suffix(".json")
             record, digest = base._read_json_with_sha(receipt)
@@ -284,6 +290,8 @@ class Supervisor:
             self.stage = "apply"
             _show("Backup verified. Applying the official upgrade. Keep Codex closed.",
                   "备份已核验，正在通过官方市场升级，请保持关闭。")
+        require(host.registered_app(Path(self.plan["desktop_executable"])) == self.registration,
+                "Desktop registration changed before the switch, review the installed package")
         self._require_stopped()
         self.started = True
 
@@ -296,7 +304,8 @@ class Supervisor:
         self.stage = "stopped_checks"
         self._bind()
         if self.reopen_target is not None:
-            require(host.activation(self.live) == self.reopen_target, "Desktop activation changed")
+            require(host.activation(self.live, previous=self.reopen_target) == self.reopen_target,
+                    "Desktop activation changed")
         self._require_stopped()
         require(self._activity() == "clear", "old Hooks resumed before backup")
         self.stage = "backup"

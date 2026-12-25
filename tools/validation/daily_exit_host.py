@@ -4,12 +4,12 @@ from __future__ import annotations
 import ctypes
 import os
 import plistlib
-import re
 import subprocess
 import sys
 from contextlib import contextmanager
 from pathlib import Path
 
+from tools.validation import daily_store as store
 from tools.validation import daily_upgrade as daily
 
 require = daily.require
@@ -93,55 +93,33 @@ def clients(plan, tools):
     return _settled_inventory(observe)["status"]
 
 
-def _app_id(path: Path) -> str:
-    # Store installations can require shell activation. Match the exact
-    # registered package *and* executable, never a name search or a URI
-    # supplied in a plan. Windows PowerShell has the native Appx module.
-    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    script = r"""
-$ErrorActionPreference = 'Stop'
-$file = $env:CG_DESKTOP_FILE
-foreach ($p in Get-AppxPackage) {
-    $root = $p.InstallLocation
-    if (-not $root -or -not $file.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) {
-        continue
-    }
-    $manifest = Get-AppxPackageManifest -Package $p.PackageFullName
-    foreach ($app in $manifest.Package.Applications.Application) {
-        if ($app.Executable -and (Join-Path $root $app.Executable) -eq $file) {
-            Write-Output ($p.PackageFamilyName + '!' + $app.Id)
-        }
-    }
-}
-"""
-    result = daily._probe_run([str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
-                              {**daily._scrubbed_env(), "CG_DESKTOP_FILE": str(path)})
-    identifier = result.stdout.decode("ascii").strip()
-    require(result.returncode == 0 and re.fullmatch(r"[\w.-]+![\w.-]+", identifier),
-            "Desktop package moved or registration is ambiguous. Review the current path "
-            "and use a new plan and batch before switching")
-    return identifier
-
-
-def registered_app(path: Path) -> str | None:
+def registered_app(path: Path) -> store.Registration | None:
     """An obsolete Store executable can still exist after an update."""
     if sys.platform == "win32" and "windowsapps" in {part.casefold() for part in path.parts}:
-        return _app_id(path)
+        return store.registered(path)
     return None
 
 
-def activation(subject: dict) -> tuple[str, str]:
+Activation = tuple[str, str | store.Target]
+
+
+def activation(subject: dict, *, previous: Activation | None = None) -> Activation:
     """Choose only the original verified executable or its verified container."""
     desktop = subject["desktop_executable"]
     path = Path(desktop["path"])
     publisher = desktop["publisher"]
     require(publisher.get("verified") is True and publisher.get("identity"),
             "automatic reopen needs a verified Desktop publisher, or use --no-reopen")
-    if os.name == "nt":
+    if sys.platform == "win32":
         require(path.suffix.lower() == ".exe", "expected the signed Desktop executable")
-        identifier = registered_app(path)
-        if identifier is not None:
-            return "appx", identifier
+        registration = registered_app(path)
+        if registration is not None:
+            prior = None
+            if previous is not None:
+                require(previous[0] == "appx" and isinstance(previous[1], store.Target),
+                        "Desktop activation changed")
+                prior = previous[1]
+            return "appx", store.target(path, registration, prior)
         return "exe", str(path)
     require(sys.platform == "darwin" and path.parent.name == "MacOS"
             and path.parent.parent.name == "Contents" and path.parents[2].suffix == ".app",
@@ -158,13 +136,13 @@ def activation(subject: dict) -> tuple[str, str]:
     return "app", str(bundle)
 
 
-def reopen(subject: dict, expected: tuple[str, str]) -> str:
+def reopen(subject: dict, expected: Activation) -> str:
     desktop = subject["desktop_executable"]
     path = daily.base._absolute_real(desktop["path"], "Desktop", file=True)
     tools = subject["host_tools"]
     require(daily._sha_loose(path) == desktop["sha256"]
             and daily._host_publisher(path, daily._scrubbed_env(), tools) == desktop["publisher"]
-            and activation(subject) == expected, "Desktop changed before reopen")
+            and activation(subject, previous=expected) == expected, "Desktop changed before reopen")
     state = desktop_state(str(path), [p["path"] for p in subject["sandbox_markers"]], tools)
     if state["status"] == "running":
         return "already_running"
@@ -174,7 +152,7 @@ def reopen(subject: dict, expected: tuple[str, str]) -> str:
         subprocess.run(["/usr/bin/open", name], check=True, timeout=20, capture_output=True,
                        env=daily._scrubbed_env())
     elif kind == "appx":
-        os.startfile("shell:AppsFolder\\" + name)
+        os.startfile("shell:AppsFolder\\" + name.identifier)
     else:
         os.startfile(name)
     return "requested"

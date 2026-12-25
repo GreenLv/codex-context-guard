@@ -36,6 +36,7 @@ class OneExit(fixture.DailyUpgradeCase):
         self.commands = mock.Mock(return_value={})
         self.patch(U, "preflight_commands", self.commands)
         self.patch(U, "_runtime_activity", mock.Mock(return_value={"status": "clear"}))
+        self.activate = host.activation
         self.patch(host, "activation", mock.Mock(return_value=("exe", str(self.desktop))))
         self.opened = mock.Mock(return_value="requested")
         self.patch(host, "reopen", self.opened)
@@ -209,10 +210,60 @@ class OneExit(fixture.DailyUpgradeCase):
         self.assert_no_switch()
 
     def test_store_registration_changed_during_shutdown_stops_before_removal(self):
-        with mock.patch.object(host, "registered_app", side_effect=["Original!App", "Changed!App"]):
+        with mock.patch.object(host, "registered_app", side_effect=[
+                host.store.parse(b"Pkg|Family!Original|default"), host.store.parse(b"Pkg|Family!Changed|default")]):
             self.supervise("--no-reopen", expected=2)
         self.assertIn("registration changed", self.last_stderr())
         self.assert_no_switch()
+
+    def test_store_drift_after_marketplace_removal_blocks_remaining_writes(self):
+        original = host.store.parse(b"Pkg|Family!Original|default")
+        changed = host.store.parse(b"Pkg|Family!Changed|default")
+        with mock.patch.object(host, "registered_app", side_effect=lambda path:
+                               original if self.fake.registered else changed):
+            self.supervise("--no-reopen", expected=2)
+            self.assertIn("registration changed", self.last_stderr())
+            self.supervise("--no-reopen", expected=2)
+            self.assertIn("registration changed", self.last_stderr())
+            self.assertNotIn("Family!", (self.output / once.MARKER).read_text())
+        self.assertFalse(self.fake.registered)
+        self.assertEqual(self.fake.plugin_add_executed, 0)
+        self.opened.assert_not_called()
+
+    def test_store_two_entries_auto(self):
+        registration = host.store.parse(b"Pkg|Family!One|default\nPkg|Family!Two|none\n")
+        rows = {31: (1, 5, ("Pkg", "Family!One"))}
+        with mock.patch.object(host, "registered_app", return_value=registration), \
+                mock.patch.object(host, "sys", platform="win32"), \
+                mock.patch.object(host.store, "_snapshot", side_effect=[rows, rows]) as observe:
+            host.activation.side_effect = self.activate
+            self.supervise()
+        self.assertEqual(observe.call_count, 2)
+        expected = ("appx", host.store.Target(registration, "Family!One"))
+        self.opened.assert_called_once_with(mock.ANY, expected)
+        self.assertEqual(self.fake.plugin_add_executed, 1)
+
+    def test_unknown_store_target_stops_before_quit_then_allows_manual_retry(self):
+        registration = host.store.parse(b"Pkg|Family!One|default\nPkg|Family!Two|default\n")
+        with mock.patch.object(host, "registered_app", return_value=registration), \
+                mock.patch.object(host, "sys", platform="win32"), \
+                mock.patch.object(host.store, "_snapshot", return_value={}):
+            host.activation.side_effect = self.activate
+            self.supervise(expected=2)
+            self.assertIn("--no-reopen", self.last_stderr())
+            self.assertNotIn("Quit Desktop", self.console)
+            self.assert_no_switch()
+            self.supervise("--no-reopen")
+        self.assertEqual(self.fake.plugin_add_executed, 1)
+        self.opened.assert_not_called()
+
+    def test_no_reopen_accepts_dual_store_registration_without_a_process(self):
+        registration = host.store.parse(b"Pkg|Family!One|default\nPkg|Family!Two|default\n")
+        with mock.patch.object(host, "registered_app", return_value=registration):
+            self.supervise("--no-reopen")
+        host.activation.assert_not_called()
+        self.opened.assert_not_called()
+        self.assertEqual(self.fake.plugin_add_executed, 1)
 
     def test_already_closed_does_not_launch_desktop(self):
         self.quit()

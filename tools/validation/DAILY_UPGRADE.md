@@ -82,6 +82,10 @@ Prepare a [v1 plan](#stopped-host-v1-plan-file) with the current Desktop executa
 Use the standard plugin data directory under `~/.codex/plugins/data/context-guard-codex-context-guard`.
 Keep the plan and results outside Git, the daily HOME and both release trees. Use an existing owner-private parent for a new batch directory.
 
+For a new batch, check out the exact source commit from the accepted upgrade-tool report. Run `git rev-parse HEAD` to confirm the commit. The original v0.19.1 tag predates the locale and Store fixes. Keep the official release files separate and unchanged.
+
+If the old tool stalled before switching, retain its batch. Start a new batch with the fixed tools only after confirming that the current installation matches the original preparation and no write was attempted (no `intent` in `apply-events.jsonl`). If a write began, recover with the original checkout and batch. If the state is uncertain or registration changed during the switch, stop and investigate before continuing.
+
 Run **one** command from the source checkout after replacing the two paths.
 If you already have a terminal independent of Desktop, omit `--open-terminal`.
 
@@ -104,6 +108,7 @@ If review times out, run the same command in an independent terminal without `--
 | What the terminal reports | What to do |
 | --- | --- |
 | Readiness failed | Keep working. Check the plan, old files, Python, free space and private directory. A new Desktop path or changed signer needs review and a fresh batch. |
+| Windows cannot confirm the running Desktop launch identity | Keep Desktop open. Add `--no-reopen` to the same command to retry without automatic launch. Open Desktop manually only when the tool says it is safe. |
 | Process visibility still unknown after quitting | Keep clients closed and the original terminal open. Check process visibility and rerun the same batch once the system settles. |
 | Interrupted during the swap | Keep clients closed. Correct the reported problem and resume the same batch with `--one-exit`. Its journal identifies completed commands and the verified backup. |
 | Data check failed | Keep clients closed. Retain the source data and the entire batch. Investigate the difference before retrying `--one-exit`. No data is restored automatically. |
@@ -111,7 +116,11 @@ If review times out, run the same command in an independent terminal without `--
 | Verified | Use Desktop normally. No additional quit is needed. |
 
 Only a same-path, same-publisher Desktop update can be rebound automatically before apply starts.
-For a Windows Store installation, the executable must still belong to the currently registered app, even with `--no-reopen`. An old executable can remain on disk after a Store update.
+
+On macOS, leave Terminal in your usual language. The process check reads the start time from the system and keeps non-ASCII paths readable.
+
+On Windows, one Store package can register several launch IDs for the same executable. Before asking you to quit, the tool checks which ID the running Desktop uses. It never chooses a hidden entry, even if it is the only one. With `--no-reopen` or an already closed Desktop, it needs no launch ID selection. The batch pins a digest of the registration for that executable and checks it again on recovery and before each change. An old file left on disk after a Store update is insufficient.
+
 The supervisor never chooses a new executable from a previous receipt. It fixes the working directory to this checkout and carries the selected Python into the independent terminal.
 To pin Python explicitly, put `--python /absolute/path/to/python` before `daily` on POSIX, or add `-Python 'C:\Path\python.exe'` before `-Target` in PowerShell. A failed pin stops the run.
 
