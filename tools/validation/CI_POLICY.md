@@ -78,6 +78,40 @@ commit, reuse it; tag creation does not require another run. Manual full remains
 available for compatibility campaigns. CI evidence does not establish live
 host behavior, trust or installation.
 
+## Retrying a macOS job that never received a runner
+
+Set the Actions repository variable `CG_MACOS_RETRY` to `enabled` to opt in.
+With the variable unset, Candidate CI still reports failures normally. To
+stop new requests, unset it. To take over an active run, disable **Retry
+unassigned macOS jobs**, cancel its observer and check the current Candidate CI
+attempt before retrying manually. Disabling the observer does not cancel
+already submitted tests. GitHub provides no atomic compare-and-rerun operation.
+
+The observer starts on the first failed completion of a main push or a
+repository-owner dispatch on a live branch in this repository. It uses code
+from the default branch at the event SHA. Only the observer gets Actions write
+access. It never executes code or downloads artifacts from the failed run.
+It handles the ordinary full and daily matrices. Selected tests, full-run
+reuse, daily runs with extra portable validation, daily requests promoted to
+full, and ambiguous branch/tag names require manual inspection.
+
+The required summary still fails on abandoned jobs. Its diagnostic must
+identify exactly the missing required macOS lanes. Each must also have no
+runner or steps and both GitHub notices for failed acquisition and macOS
+ARM64 capacity. A test failure, manual cancellation, unrecognized evidence
+or missing job stops automation. The observer checks for a newer run, changed
+branch tip and manual intervention before each request. It asks GitHub to
+rerun the failed jobs and their dependents on the same run and revision.
+An ambiguous response causes a readback and a stop.
+
+One Ubuntu observer follows the attempts at 30-second intervals. It can
+submit up to five additional attempts within two hours of the first
+completion. It checks that the missing jobs were rescheduled and verifies the
+final matrix, required summary and applicable artifact. Only the original
+Candidate CI checks count for acceptance. The observer cannot approve a
+merge or release. A stopped observer leaves all candidate results available
+for inspection.
+
 ## Exact-commit run reuse
 
 The `ci_reuse` job is that rule's real result consumer, and it runs in every

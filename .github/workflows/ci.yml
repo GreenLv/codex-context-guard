@@ -408,6 +408,7 @@ jobs:
       - name: Fail closed over the selected required lanes
         env:
           CI_PROFILE: ${{ needs.classify.outputs.profile }}
+          CI_REQUESTED_PROFILE: ${{ inputs.profile || 'auto' }}
           ALL_NEEDS: ${{ toJSON(needs) }}
           REUSE_CONFIRMED: ${{ needs.classify.outputs.profile == 'full' && needs.ci_reuse.outputs.reuse == 'confirmed' }}
           PORTABLE_REQUIRED: ${{ needs.ci_reuse.outputs.reuse != 'confirmed' && (needs.classify.outputs.profile == 'full' || contains(needs.classify.outputs.invalidates, 'native_artifact') || contains(needs.classify.outputs.invalidates, 'native_runtime')) }}

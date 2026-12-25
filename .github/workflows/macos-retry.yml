@@ -1,0 +1,40 @@
+name: Retry unassigned macOS jobs
+
+on:
+  workflow_run:
+    workflows: [Candidate CI]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: macos-capacity-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: >-
+      github.repository == 'GreenLv/codex-context-guard' &&
+      github.ref == 'refs/heads/main' &&
+      vars.CG_MACOS_RETRY == 'enabled' &&
+      github.run_attempt == 1 &&
+      github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      (github.event.workflow_run.event == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'))
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 125
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Follow only the original failed run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m tools.validation.macos_retry

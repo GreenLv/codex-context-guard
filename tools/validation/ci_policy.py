@@ -7,6 +7,7 @@ import ast
 import fnmatch
 import hashlib
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -16,7 +17,7 @@ try:
 except ModuleNotFoundError:  # Python 3.10: conservative full fallback
     tomllib = None
 
-from tools.validation.verify_required_jobs import evaluate
+from tools.validation.verify_required_jobs import SummaryError, evaluate
 
 PYTHON_VERSIONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
 PLATFORMS = (("ubuntu", "Ubuntu"), ("macos", "macOS"), ("windows", "Windows"))
@@ -27,6 +28,8 @@ CI_LANES = tuple(
 )
 DAILY_FULL = {"ubuntu_py310", "ubuntu_py314", "macos_py312", "windows_py312"}
 DAILY_FOCUSED = ("windows_platform_py310", "windows_platform_py314")
+MACOS_CAPACITY_LANES = frozenset(job for job, _, runner, _ in CI_LANES if runner == "macos-latest")
+MACOS_CAPACITY_MARKER = "cg-macos-capacity/v1"
 # These inputs can alter interpreter support, packaging or CI coverage itself.
 FULL_PATHS = (
     ".github/**", ".codex-plugin/**", ".gitattributes", "pyproject.toml",
@@ -38,6 +41,8 @@ FULL_PATHS = (
     "tools/validation/ci_policy.py",
     "tools/validation/select_validation.py", "tools/validation/run_selected_validation.py",
     "tools/validation/verify_required_jobs.py", "tools/validation/ci_reuse.py",
+    "tools/validation/macos_capacity.py", "tools/validation/macos_retry.py",
+    "tests/test_macos_capacity.py", "tests/test_macos_retry.py",
     "tools/validation/run_windows_platform_suite.py", "tools/validation/validate_workflows.py",
     "tools/validation/CI_POLICY.md", "tests/test_ci_policy.py", "tests/test_ci_reuse.py",
     "tests/test_validation_selection.py", "tests/test_selected_validation.py",
@@ -267,7 +272,6 @@ def verify(profile: str, portable: bool, needs: dict, reuse: bool = False) -> di
                         if job not in required
                         and result in ("failure", "cancelled"))
         if broken:
-            from tools.validation.verify_required_jobs import SummaryError
             raise SummaryError("required jobs did not pass: non_success=" + ",".join(broken))
     return evaluate(required, observed)
 
@@ -279,9 +283,44 @@ def verify_pr(profile: str, needs: dict) -> dict:
     required = ["classify", "selected_validation"] + (list(TEST_LANES) if profile == "tests" else [])
     broken = [job for job, result in observed.items() if job not in required and result in ("failure", "cancelled")]
     if broken:
-        from tools.validation.verify_required_jobs import SummaryError
         raise SummaryError("unexpected PR job failed or was cancelled: " + ", ".join(sorted(broken)))
     return evaluate(required, observed)
+
+
+def macos_capacity_message(profile: str, jobs: set[str]) -> str:
+    return f"{MACOS_CAPACITY_MARKER} profile={profile} jobs={','.join(sorted(jobs))}"
+
+
+def macos_capacity_diagnostic(
+    profile: str, portable: bool, needs: dict, reuse: bool, error: SummaryError
+) -> str | None:
+    """Describe one narrow summary failure for the separate retry workflow."""
+    if (
+        profile not in {"daily", "full"}
+        or reuse
+        or portable != (profile == "full")
+    ):
+        return None
+    required = set(required_jobs(profile, portable)) | {"ci_reuse"}
+    all_jobs = (
+        {"classify", "static", "ci_reuse", "portable_windows"}
+        | {job for job, *_ in CI_LANES}
+        | set(TEST_LANES)
+        | set(DAILY_FOCUSED)
+    )
+    if set(needs) != all_jobs:
+        return None
+    observed = {job: result["result"] for job, result in needs.items()}
+    abandoned = {job for job, result in observed.items() if result == "abandoned"}
+    if not abandoned or not abandoned <= required & MACOS_CAPACITY_LANES:
+        return None
+    first_abandoned = next(job for job in observed if job in abandoned)
+    if str(error) != f"observed result for {first_abandoned} is invalid":
+        return None
+    for job in all_jobs - abandoned:
+        if observed[job] != ("success" if job in required else "skipped"):
+            return None
+    return macos_capacity_message(profile, abandoned)
 
 
 def main() -> int:
@@ -338,9 +377,17 @@ def main() -> int:
     elif args.command == "verify-pr":
         print(json.dumps(verify_pr(args.profile, json.loads(args.needs_json))))
     else:
-        print(json.dumps(verify(args.profile, args.portable == "true",
-                                json.loads(args.needs_json),
-                                reuse=args.reuse == "true")))
+        needs = json.loads(args.needs_json)
+        portable = args.portable == "true"
+        reuse = args.reuse == "true"
+        try:
+            print(json.dumps(verify(args.profile, portable, needs, reuse=reuse)))
+        except SummaryError as error:
+            diagnostic = macos_capacity_diagnostic(args.profile, portable, needs, reuse, error)
+            # A daily request promoted to full has different artifact semantics.
+            if diagnostic and os.environ.get("CI_REQUESTED_PROFILE") in {"auto", args.profile}:
+                print(f"::notice::{diagnostic}", flush=True)
+            raise
     return 0
 
 
