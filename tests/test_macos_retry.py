@@ -199,7 +199,8 @@ class ControllerTests(unittest.TestCase):
             "vars.CG_MACOS_RETRY == 'enabled'",
             "group: macos-capacity-${{ github.event.workflow_run.id }}",
             "cancel-in-progress: false",
-            "ref: ${{ github.sha }}",
+            "ref: refs/heads/main",
+            'run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"',
             "persist-credentials: false",
             "actions: write",
             "checks: read",
@@ -207,6 +208,9 @@ class ControllerTests(unittest.TestCase):
             "run: python3 -m tools.validation.macos_retry",
         ):
             self.assertIn(fragment, workflow)
+        self.assertLess(
+            workflow.index("git rev-parse HEAD"), workflow.index("GH_TOKEN:")
+        )
         self.assertEqual(workflow.count(": write"), 1)
         self.assertEqual(workflow.count("uses:"), 1)
         self.assertEqual(workflow.count("run: python"), 1)
