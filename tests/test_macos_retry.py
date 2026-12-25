@@ -126,6 +126,7 @@ class ControllerTests(unittest.TestCase):
 
     def test_stale_ambiguous_or_mixed_never_writes(self):
         for change in (
+            "other branch",
             "duplicate",
             "superseded",
             "moved",
@@ -145,6 +146,8 @@ class ControllerTests(unittest.TestCase):
                 service = Service()
                 service.effect = change
                 event = service.event["workflow_run"]
+                if change == "other branch":
+                    event["head_branch"] = service.run["head_branch"] = "other"
                 if change == "duplicate":
                     service.run["run_attempt"] = 2
                 if change == "rerun":
@@ -217,6 +220,7 @@ class ControllerTests(unittest.TestCase):
         for forbidden in (
             "secrets.",
             "pull_request_target",
+            "head_branch",
             "head_sha",
             "download-artifact",
         ):
