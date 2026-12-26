@@ -8,15 +8,17 @@
 
 [English](README.md) | [介绍文章](https://blog.csdn.net/LvGreat/article/details/163534498) | [更新日志](CHANGELOG.zh-CN.md)
 
-Context Guard 帮 Codex 在长任务里记住你交代过的要求。执行 `/compact` 或恢复任务后，它会找回尚未完成的事项。Codex 说整个任务完成时，它会核对有没有对应的证据。
+Context Guard 是一个本地 Codex 插件，能在对话压缩或任务恢复后找回未完成的要求。Codex 准备报告整个任务完成时，它会逐项核对证据。
 
-例如，你要求改一个文件并运行测试。读取文件成功，不能证明改过文件，也不能证明测试跑过。平时修改文件、提交和推送，仍按 Codex 的权限运行。
+![长对话压缩后，两项要求都保留在清单上。代码改动已核验，测试仍待运行。](https://raw.githubusercontent.com/GreenLv/codex-context-guard/79624cb11dca0d15f0c4866d3668f59b089b20e5/docs/images/task-continuity.svg)
 
-**Context Guard 0.19.1** 修复了中文等待条件引起的误报。例如，Codex 说“等当前任务下载完成后，我会复测”时，Guard 会让整项任务保持未完成。[发布说明](docs/releases/v0.19.1.md)
+例如，你让 Codex 修改 `checkout.py`，再运行 `test_checkout.py`。如果刚核对完代码改动就压缩了对话，恢复后**还要运行测试**。文件修改成功，只能证明第一项已经完成。
 
-**从 0.19.0 升级时**，可先打开独立终端，按[升级指南](docs/UPGRADE_0_19_1.zh-CN.md)准备。终端显示 Ready 后，完成或交接手头的任务，再正常退出 Codex Desktop。
+**[安装](#用-codex-安装)** · **[试用](#试用)** · [升级](docs/UPGRADE_0_19_1.zh-CN.md) · 0.19.1 [发布说明](docs/releases/v0.19.1.md)
 
 ## 用 Codex 安装
+
+**从 0.19.0 升级？** 请先在独立终端按[升级指南](docs/UPGRADE_0_19_1.zh-CN.md)准备。显示 Ready 后，完成或交接手头的任务，再正常退出 Codex Desktop。
 
 需要 Python 3.10 或更新版本，以及能加载插件和自动脚本（Hook）的 Codex 客户端。先运行 `codex plugin list --json`。如果列表里已有 Context Guard 入口，请按[升级指南](docs/UPGRADE_0_19_1.zh-CN.md)核对版本和启用状态。下面是首次安装的步骤。
 
@@ -50,68 +52,70 @@ context-guard status
 context-guard diagnose
 ```
 
-想试一下恢复，可以在新任务里交代两三条要求，保留一项未完成，然后执行 `/compact`。压缩后，请 Codex 列出还没完成的要求，核对它是否还记得。
+想看看压缩后还能找回哪些要求，可以在已启用 Context Guard 的新任务里试试这句话，整个过程无需修改文件。
 
-完整操作示例见 [HOL 上的 Context Guard 实践教程（英文）](https://hol.org/blog/context-guard-codex-compaction-evidence-workflow)：先定义文档要求，再压缩任务，最后核对恢复出的要求和完成的文档。
+> 读一下 README，列出安装前需要准备的东西。等我确认后，再写一份安装清单。
+
+等 Codex 列出准备事项，执行 `/compact`，然后问“还有什么事需要我确认？”这时安装清单应该仍是待办，Codex 应等你确认后再写。
+
+更完整的示例见 [HOL 上的 Context Guard 实践教程（英文）](https://hol.org/blog/context-guard-codex-compaction-evidence-workflow)。
 
 ## 它保护什么
 
-- 需求、验收条件、禁止项和后续修正都有稳定的任务内 ID。
-- 上下文压缩和任务恢复会还原未完成检查表，不只依赖会话摘要。
-- 工具证据必须对应指定的文件、URL、图片或其他结果，才能关闭对应条目。
-- 答复送达不等于任务完成。纯问题的自然答复真正送达后，该条目以 `answered` 关闭，压缩后不再重放；执行义务始终需要证据；未知送达状态绝不会冒充完成。
-- 图片等多模态输入只保存哈希和必要元数据；如果用户要求修改图片，完成证据可以绑定到修改后的图片回读，而不只是“工具运行成功”。
-- 含糊输出保持 `unknown`（未知）；私有状态损坏或无法验证时，不能通过完成核验。
-- 导出必须显式触发并经过脱敏。图片字节、凭据和会话正文不会复制进需求记录。
+| 你的要求 | Context Guard 如何核对 |
+| --- | --- |
+| 保留已确认的决策，遵守限制 | 需求、验收条件、禁止项和后续修正都有任务内编号。压缩对话或恢复任务后，未完成的事项仍在清单上。 |
+| 修改文件、编辑图片或检查网页 | 证据要对应指定的结果。例如，修改图片后，可以通过重新查看修改后的图片来核验。 |
+| 回答一个问题 | 纯问答在答复确实送达后标为 `answered`。送达情况不明时继续保留。如果你还要求执行操作，那部分仍需单独核验。 |
+| 等待下载或确认 | 0.19.1 修复了中文等待条件引起的误报。比如“下载完成后我会复测”允许本轮结束，复测仍是待办。 |
 
-如果目标是指定文件、URL、修改后的图片或完整对象清单，Context Guard 可以要求对应的证据。缺少证据时，这项检查保持待办。遇到无法这样核验的请求，它会标明 `legacy_fallback`，改用较通用的完成检查。等待用户、外部结果或后续处理时，未完成的要求仍保留。
+结果含糊时，状态保留为 `unknown`（未知）。如果一项请求没有专门的自动核验方法，Context Guard 会标明 `legacy_fallback`，改用通用的完成检查。私有记录损坏或无法核实时，完成核验不会通过。
 
-## 谁决定什么
+对于图片等附件，私有清单只保存哈希和必要的元数据。图片原始内容、凭据和会话正文不会写入清单。只有你明确要求时才会导出，导出内容会经过脱敏。
 
-- 用户决定任务目标以及允许哪些变更。
-- 仓库说明和已选择的 Skill 规定工作流程，但不能增加授权。
-- Codex Plan 记录模型当前的执行步骤；Context Guard 可以保留只读引用，但不会修改计划。
-- 工具、文件、图片、UI 和公开页面的读回只说明事实，它们本身不能决定一个动作是否获得授权。
-
-从 0.13 开始，职责这样分工：
-
-- **执行授权由你和主执行 Agent 决定。** 一次编辑、提交、推送、打标签或发布是否在你的授权范围内，由主执行 Agent 依据真实对话、仓库规则和宿主权限判断，而不是由 Context Guard 提示决定。Context Guard 的放行从来不是授权，现在产品把这一点写明。
-- **Context Guard 负责正确性连续。** 它在压缩和恢复后还原要求与约束，保持任务状态连续，用匹配的确定性证据核对完成声明，跟踪要求的答复是否真正送达，并保护自己的私有控制状态。这些检查保持 fail-closed，也绝不会要求你重新授权普通工作。
-- **显式采用的发布执行合同负责精确身份动作。** 只有显式采用或显式 `context-guard release` 声明之后，tier-A 动作——打标签、registry publish/yank、GitHub Release——才需要精确的一次性动作票据。
-
-Context Guard 不授予权限，也不替代平台审批；未接入 Hook 的专用工具仍在它的视野之外。
-
-## 保护级别
-
-Context Guard 的检查强度跟随当前保护级别。Skill、仓库说明或安装插件只能"建议"级别，只有你能打开更严格的级别。
-
-| 级别 | 如何开启 | 实际行为 |
-| --- | --- | --- |
-| **standard**（默认） | 启用守卫 | 在压缩和恢复后还原你的要求，保持任务状态连续，依据确定性证据诚实核对完成，并跟踪答复送达。没有执行审批，也不会反复要求授权：普通编辑、提交、推送、状态提问和压缩都不会触发 Context Guard 提示。 |
-| **strict** | 你明确要求严格证据保护 | standard 之外，对当前工作单元启用强制证明义务——适合正式交付和多图任务。strict 绝不暗示发布或 Git 门禁。 |
-| **release** | 只有显式采用的发布执行合同或显式 `context-guard release` 声明 | standard 之外，对已覆盖的 tier-A 身份动作（打标签、registry publish/yank、GitHub Release）要求候选闭包、发布就绪凭据和精确的一次性票据。标签或 Release 的授权永远不会自动成立。 |
-| **observe** | 维护者或灰度配置 | 只记录有界的"本来会怎样"结果，不实际拦截。 |
-
-其余保持开放：本地修改、测试、普通提交、读取、搜索和 dry-run 不需要额外的 Context Guard 审批；`context-guard off` 会停止全部门禁，仅保留提示记录。普通动作被放行时屏幕上什么都不会出现；动作被拒绝时——发布合同票据失败或完整性失败——你会看到一句可操作的简短原因。
-
-## 工作流程
+<details>
+<summary>展开查看开头示例的核验状态</summary>
 
 ```mermaid
 flowchart TB
-  A["你交给 Codex 一个任务<br/>需求 · 禁止项 · 验收条件"]
-  B["Context Guard 保留私有检查表<br/>并记录后续修正"]
-  C["Codex 正常工作<br/>文件 · 工具 · 测试 · subagents"]
-  D["/compact 或 resume 后<br/>恢复未完成检查表"]
-  E{"每项是否都有<br/>匹配的成功证据？"}
-  F["否 · 继续工作<br/>或报告阻塞"]
-  G["是 · 允许正常完成"]
+    accTitle: 压缩后仍保留未完成的测试
+    accDescr: 已核对 checkout.py 的改动。结账测试还没运行，恢复任务后仍需运行。
+    resume(["/compact 后 · 还剩一项"])
+    edit("<b>✓　文件改动已核验</b><br/>checkout.py")
+    test("<b>○　测试仍待运行</b><br/>test_checkout.py")
+    resume --> edit
+    resume -.-> test
 
-  A --> B --> C --> D --> E
-  E -->|否| F
-  E -->|是| G
+    classDef summary fill:#18355B,stroke:#3F6DA8,stroke-width:1.5px,color:#FFFFFF,font-weight:600
+    classDef complete fill:#E3F6EF,stroke:#43967F,stroke-width:1.5px,color:#105647
+    classDef pending fill:#FFF3D9,stroke:#CB8A2B,stroke-width:1.5px,color:#7B470B
+    class resume summary
+    class edit complete
+    class test pending
+    linkStyle 0 stroke:#43967F,stroke-width:2px
+    linkStyle 1 stroke:#CB8A2B,stroke-width:2px
 ```
 
-工作过程和原生计划状态仍由 Codex 管理。Context Guard 负责跨上下文保留检查表；项目显式采用仓库说明后，它还会恢复未完成阶段和计划引用，再核对任务是否完成。
+</details>
+
+## 谁决定什么
+
+- **你**决定目标和允许的变更。Codex 根据对话、仓库规则和宿主权限判断能执行哪些操作。仓库说明和已选择的 Skill 可以约定流程，不能增加权限。
+- **Codex** 管理执行过程和 Codex Plan。你明确采用项目流程后，Context Guard 可以恢复尚未完成的阶段和计划的只读引用。
+- **Context Guard** 核对完成情况。工具结果、文件和图片检查、界面观察以及公开页面的实际内容都能提供证据，但不能授予权限。没有接入 Hook 的工具不在它的检查范围内。
+
+## 保护级别
+
+只有你能选择更严格的检查。Skill、仓库说明或插件可以建议使用哪一级。
+
+| 级别 | 适合什么时候用 | 具体作用 |
+| --- | --- | --- |
+| **standard**（默认） | 日常任务 | 恢复待办、核对证据、跟踪答复是否送达。编辑、提交、推送和查询状态无需经过 Context Guard 额外审批。 |
+| **strict** | 希望逐项核验当前交付物，例如一组图片 | 对当前工作强制要求提供证据。Git 和发布权限保持不变。 |
+| **release** | 你明确采用发布合同，或声明 `context-guard release` | 合同覆盖的打标签、发布或撤回软件包、创建 GitHub Release 等操作，需要核验候选版本、确认发布准备就绪，并提供对应操作的一次性票据。发布仍需你单独授权。 |
+| **observe** | 评估检查效果 | 记录哪些操作本会被拦下，实际执行不受影响。 |
+
+`context-guard off` 会停用拦截，但继续记录提示变更。完整性检查或发布票据未通过时，Codex 会收到简短的原因说明。
 
 ## 日常示例：撰写技术方案，但不能漏掉已确认决策
 
@@ -126,11 +130,9 @@ flowchart TB
 - 每条建议都提供来源链接，或标注“待确认”。
 ```
 
-经过调研、修改、绘图和 `/compact` 后，Context Guard 恢复相同检查项。Markdown 检查通过不能代表整个任务完成：已确认决策、RFC 模板、来源链接和禁止项仍需各自证据。
+执行 `/compact` 后，Codex 能同时找回文件名和这些要求。Markdown 检查通过只能说明格式符合要求。核对上线日期，要跟已确认的日期比对。核对建议，要逐条查看有没有来源链接或“待确认”标记。
 
-这个例子只说明契约边界，不表示 Context Guard 能判断技术方案本身是否合理。
-
-同样的边界也适用于日常执行。当你说"完成修改，提交并推送"后，普通编辑、提交、推送、状态提问和压缩都不会再触发 Context Guard 重新授权，`/compact` 前后都是如此。回复声称整个任务完成时，仍需要与未完成事项匹配的证据。
+Context Guard 可以保留这些待办。技术方案本身是否合理，仍需要你判断。
 
 ## 在受保护任务中可能看到什么
 
@@ -150,7 +152,9 @@ flowchart TB
 [Context Guard continuation] The task is not yet safely complete.
 ```
 
-确实还有工作未完成时，这条提示属于正常保护。如果提示与预期不符，可以直接问 Codex 还缺什么，并运行 `context-guard status` 或 `context-guard diagnose`。默认反馈只提到当前工作单元的未验项数量、一个原因和一个下一步，不会罗列全部历史 ID；每回合最多纠正一次，之后未完成的工作保持待办，回合安全结束。等待用户、外部结果或明确延期的回合会静默结束，不会关闭未完成要求。普通结束不需要任何命令：回复可验证地完成当前单元时，守卫会自行绑定唯一的成功证据。
+确实还有工作未完成时，这条提示是正常的。如果你觉得意外，先问 Codex 还有什么没做完。发送 `context-guard status` 查看数量，或发送 `context-guard diagnose` 排查原因。
+
+默认提示只列出当前工作还有几项待核验、一个原因和下一步。每轮最多提醒纠正一次，未解决的事项会保留。等待用户、外部结果或明确延期时，本轮可以静默结束，待办不会消失。找到唯一匹配的成功记录时，Context Guard 会自动关联，无需额外操作。
 
 原地升级后，旧任务不保证继续使用原 Hook。切换版本前请遵循[会话存储与升级](docs/SESSION_STORAGE.md)；如果旧 Hook 路径缺失，请按[版本策略](docs/VERSIONING.md)中的说明恢复。
 
@@ -179,9 +183,7 @@ Context Guard 把任务记录保存在本机的插件数据目录。只有你要
 
 ## 更新与卸载
 
-发行制品解压目录中不要运行 `git pull`。保留旧版解压目录，不覆盖或修复已消费缓存，
-将新版发行制品解压到独立目录。按升级指南遵守兼容性与暂停操作要求，
-再用官方市场操作将注册切换到新目录。
+请保留旧版解压目录，不要在里面运行 `git pull`，也不要覆盖或修补已使用的缓存。将新版发行包解压到独立目录，按升级指南核对兼容性并暂停相关操作，再通过官方市场命令切换到新目录。
 
 移除插件会删除所选插件的缓存。先结束依赖它的任务，再用下面的命令移除稳定入口：
 
@@ -190,8 +192,7 @@ codex plugin remove context-guard@codex-context-guard
 codex plugin marketplace remove codex-context-guard
 ```
 
-0.16.x 留下的实验性 `codex-context-guard-v016` 条目有自己的缓存和卸载命令；
-在其任务或缓存仍被依赖时不要移除。
+0.16.x 留下的实验性 `codex-context-guard-v016` 条目有自己的缓存和卸载命令。只要还有任务依赖该入口或缓存，就请保留它。
 
 私有运行数据单独保存，卸载后，任务记录仍在原目录。
 
