@@ -14,15 +14,15 @@ Context Guard 是一个本地 Codex 插件，能在对话压缩或任务恢复�
 
 例如，你让 Codex 修改 `checkout.py`，再运行 `test_checkout.py`。如果刚核对完代码改动就压缩了对话，恢复后**还要运行测试**。文件修改成功，只能证明第一项已经完成。
 
-**[安装](#用-codex-安装)** · **[试用](#试用)** · [升级](docs/UPGRADE_0_19_1.zh-CN.md) · 0.19.1 [发布说明](docs/releases/v0.19.1.md)
+**[安装](#用-codex-安装)** · **[试用](#试用)** · [升级](docs/UPGRADE_0_19_2.zh-CN.md) · 0.19.2 [发布说明](docs/releases/v0.19.2.md)
 
 ## 用 Codex 安装
 
-**从 0.19.0 升级？** 请先在独立终端按[升级指南](docs/UPGRADE_0_19_1.zh-CN.md)准备。显示 Ready 后，完成或交接手头的任务，再正常退出 Codex Desktop。
+**从 0.19.1 升级？** 先看[升级指南](docs/UPGRADE_0_19_2.zh-CN.md)。你可以在独立终端准备，等工具显示 Ready 后正常退出。符合条件时也可以在两轮对话之间切换。
 
-需要 Python 3.10 或更新版本，以及能加载插件和自动脚本（Hook）的 Codex 客户端。先运行 `codex plugin list --json`。如果列表里已有 Context Guard 入口，请按[升级指南](docs/UPGRADE_0_19_1.zh-CN.md)核对版本和启用状态。下面是首次安装的步骤。
+需要 Python 3.10 或更新版本，以及能加载插件和自动脚本（Hook）的 Codex 客户端。先运行 `codex plugin list --json`。如果列表里已有 Context Guard 入口，请按[升级指南](docs/UPGRADE_0_19_2.zh-CN.md)核对版本和启用状态。下面是首次安装的步骤。
 
-1. 从[发布附件](https://github.com/GreenLv/codex-context-guard/releases/tag/v0.19.1)下载 `context-guard-0.19.1.zip`。将 `FILE` 换成 ZIP 路径，在 macOS 用 `shasum -a 256 FILE`、Linux 用 `sha256sum FILE`、PowerShell 用 `Get-FileHash FILE -Algorithm SHA256` 核对 SHA-256。与发布附件摘要一致后，解压到自己管理的目录，并保留该目录作为市场来源。发行 ZIP 带有核验用的文件清单。
+1. 从[发布附件](https://github.com/GreenLv/codex-context-guard/releases/tag/v0.19.2)下载 `context-guard-0.19.2.zip`。将 `FILE` 换成 ZIP 路径，在 macOS 用 `shasum -a 256 FILE`、Linux 用 `sha256sum FILE`、PowerShell 用 `Get-FileHash FILE -Algorithm SHA256` 核对 SHA-256。与发布附件摘要一致后，解压到自己管理的目录，并保留该目录作为市场来源。发行 ZIP 带有核验用的文件清单。
 2. 在解压目录逐条运行以下命令。每条成功后再运行下一条。
 
    ```shell
@@ -31,7 +31,7 @@ Context Guard 是一个本地 Codex 插件，能在对话压缩或任务恢复�
    codex plugin list --json
    ```
 
-3. 核对列表里只有一条 `context-guard@codex-context-guard` 记录，版本是 `0.19.1`，已安装且已启用，市场来源指向刚才的解压目录。保存安装命令返回的 `installedPath`。核对已安装文件时，将下例双引号里的路径替换成该值。Windows 上用 `py -3` 代替 `python3`。
+3. 核对列表里只有一条 `context-guard@codex-context-guard` 记录，版本是 `0.19.2`，已安装且已启用，市场来源指向刚才的解压目录。保存安装命令返回的 `installedPath`。核对已安装文件时，将下例双引号里的路径替换成该值。Windows 上用 `py -3` 代替 `python3`。
 
    ```shell
    python3 scripts/artifact_identity.py --compare-to "/path/from/installedPath"
@@ -39,7 +39,7 @@ Context Guard 是一个本地 Codex 插件，能在对话压缩或任务恢复�
 
 4. 用同一份 Codex 配置新开一个 CLI 任务，输入 `/hooks`。确认九项 Context Guard Hook 都来自 `<installedPath>/hooks/hooks.json`，再信任它们。条目缺失或来源不符时先检查安装。然后回到自己日常使用的客户端试用，Desktop 可能需要重启后才加载新入口。
 
-如果新任务找不到 Python，或仍加载旧版，请查[兼容性](docs/COMPATIBILITY.md)和[升级指南](docs/UPGRADE_0_19_1.zh-CN.md)。复查安装时，重新看列表和比较文件即可。重复运行 `plugin add` 可能重建缓存。
+如果新任务找不到 Python，或仍加载旧版，请查[兼容性](docs/COMPATIBILITY.md)和[升级指南](docs/UPGRADE_0_19_2.zh-CN.md)。复查安装时，重新看列表和比较文件即可。重复运行 `plugin add` 可能重建缓存。
 
 ## 试用
 
@@ -198,7 +198,7 @@ codex plugin marketplace remove codex-context-guard
 
 ## 文档
 
-- [升级到 0.19.1](docs/UPGRADE_0_19_1.zh-CN.md)
+- [升级到 0.19.2](docs/UPGRADE_0_19_2.zh-CN.md)
 - [会话存储与清理](docs/SESSION_STORAGE.md)
 - [文档索引](docs/README.md)
 - [更新日志](CHANGELOG.zh-CN.md)

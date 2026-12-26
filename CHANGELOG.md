@@ -4,6 +4,22 @@
 
 Versions are listed newest first. See [GitHub Releases](https://github.com/GreenLv/codex-context-guard/releases) for published versions and [local acceptance](docs/LOCAL_ACCEPTANCE.md) for test results and platform limits. The [original detailed changelog](https://github.com/GreenLv/codex-context-guard/blob/1d5a0a0e5ddbefad5ee7fca778793d56b83d4081/CHANGELOG.md) preserves the earlier implementation and validation notes.
 
+## 0.19.2 — 2026-12-26
+
+### Highlights
+
+- **Upgrade on macOS without changing your terminal language.** The upgrade tool reads process start times directly from the system, including when the executable path contains Chinese characters.
+- **Reopen the right Windows app.** When two launch entries point to the same executable, the tool checks which entry is running before asking you to quit. If it cannot identify the entry safely, you can use `--no-reopen` and reopen Desktop yourself.
+
+### Changes
+
+- The new [upgrade guide](docs/UPGRADE_0_19_2.md) covers the switch from 0.19.1. The upgrade tool is in the tagged source checkout. Your task data and Hook behavior stay the same.
+- The README uses a pending test to show how work survives compaction. Repository automation can retry macOS jobs that never received a runner and look for a newer HOL patch after a known scanner failure. Both still require passing checks.
+
+### Validation
+
+The [acceptance report](https://github.com/GreenLv/codex-context-guard/releases/download/v0.19.2/context-guard-0.19.2-acceptance.json) identifies the ZIP tested on macOS and Windows. Isolated installation checks and historical regressions do not establish that Desktop has loaded the new version.
+
 ## 0.19.1 — 2026-12-25
 
 ### Highlights

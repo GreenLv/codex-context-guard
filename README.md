@@ -14,15 +14,15 @@ Context Guard is a local Codex plugin that keeps track of unfinished work across
 
 Say you ask Codex to fix `checkout.py` and run `test_checkout.py`. If the conversation is compacted just after the edit is verified, **the test run stays on the checklist**. Codex still needs the test result before it can report both tasks complete.
 
-**[Install](#install-with-codex)** · **[Try it](#try-it)** · [Upgrade](docs/UPGRADE_0_19_1.md) · 0.19.1 [release notes](docs/releases/v0.19.1.md)
+**[Install](#install-with-codex)** · **[Try it](#try-it)** · [Upgrade](docs/UPGRADE_0_19_2.md) · 0.19.2 [release notes](docs/releases/v0.19.2.md)
 
 ## Install with Codex
 
-**Upgrading from 0.19.0?** Follow the [upgrade guide](docs/UPGRADE_0_19_1.md) in a separate terminal. When it shows Ready, finish or hand off active tasks and quit Codex Desktop normally.
+**Upgrading from 0.19.1?** Read the [upgrade guide](docs/UPGRADE_0_19_2.md). Prepare in a separate terminal and quit normally when it shows Ready. Compatible installations can also switch between turns.
 
-You need Python 3.10 or newer and a Codex client that can load plugins and their automatic scripts (Hooks). Run `codex plugin list --json` first. If a Context Guard entry is already installed, check its version and enabled state in the [0.19.1 upgrade guide](docs/UPGRADE_0_19_1.md). The steps here are for a fresh installation.
+You need Python 3.10 or newer and a Codex client that can load plugins and their automatic scripts (Hooks). Run `codex plugin list --json` first. If a Context Guard entry is already installed, check its version and enabled state in the [0.19.2 upgrade guide](docs/UPGRADE_0_19_2.md). The steps here are for a fresh installation.
 
-1. Download `context-guard-0.19.1.zip` from the [release assets](https://github.com/GreenLv/codex-context-guard/releases/tag/v0.19.1). Compare its SHA-256 with the release asset digest (`shasum -a 256 FILE` on macOS, `sha256sum FILE` on Linux, or `Get-FileHash FILE -Algorithm SHA256` in PowerShell). Replace `FILE` with the ZIP path. If it matches, extract the ZIP into a directory you control and keep it as the marketplace source. The release ZIP includes the file list used for verification.
+1. Download `context-guard-0.19.2.zip` from the [release assets](https://github.com/GreenLv/codex-context-guard/releases/tag/v0.19.2). Compare its SHA-256 with the release asset digest (`shasum -a 256 FILE` on macOS, `sha256sum FILE` on Linux, or `Get-FileHash FILE -Algorithm SHA256` in PowerShell). Replace `FILE` with the ZIP path. If it matches, extract the ZIP into a directory you control and keep it as the marketplace source. The release ZIP includes the file list used for verification.
 2. From that directory, run these commands one at a time. Continue only if the preceding command succeeds.
 
    ```shell
@@ -31,7 +31,7 @@ You need Python 3.10 or newer and a Codex client that can load plugins and their
    codex plugin list --json
    ```
 
-3. Check that the list has one `context-guard@codex-context-guard` entry at `0.19.1`, installed and enabled, with the extracted directory as its marketplace source. Save the `installedPath` from the add response. To compare the installed files, replace the quoted example with that full path. On Windows, use `py -3` in place of `python3`.
+3. Check that the list has one `context-guard@codex-context-guard` entry at `0.19.2`, installed and enabled, with the extracted directory as its marketplace source. Save the `installedPath` from the add response. To compare the installed files, replace the quoted example with that full path. On Windows, use `py -3` in place of `python3`.
 
    ```shell
    python3 scripts/artifact_identity.py --compare-to "/path/from/installedPath"
@@ -39,7 +39,7 @@ You need Python 3.10 or newer and a Codex client that can load plugins and their
 
 4. Start a fresh Codex CLI task with the same configuration directory. Open `/hooks` and check that the nine Context Guard Hooks come from `<installedPath>/hooks/hooks.json` before trusting them. If a source is missing or differs, stop and check the installation. Then try the plugin in the client you actually use. Desktop may need a restart to load the new entry.
 
-If a new task cannot find Python or still loads the old version, see [compatibility](docs/COMPATIBILITY.md) and [the upgrade guide](docs/UPGRADE_0_19_1.md). For a repeat check, inspect the installed entry and compare the files again. Repeating `plugin add` can recreate cache files.
+If a new task cannot find Python or still loads the old version, see [compatibility](docs/COMPATIBILITY.md) and [the upgrade guide](docs/UPGRADE_0_19_2.md). For a repeat check, inspect the installed entry and compare the files again. Repeating `plugin add` can recreate cache files.
 
 ## Try it
 
@@ -198,7 +198,7 @@ Private runtime data is separate; this procedure does not migrate or delete it.
 
 ## Documentation
 
-- [Upgrade to 0.19.1](docs/UPGRADE_0_19_1.md)
+- [Upgrade to 0.19.2](docs/UPGRADE_0_19_2.md)
 - [Session storage and cleanup](docs/SESSION_STORAGE.md)
 - [Documentation map](docs/README.md)
 - [Changelog](CHANGELOG.md)

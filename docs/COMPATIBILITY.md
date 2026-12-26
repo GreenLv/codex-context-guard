@@ -4,6 +4,10 @@ The newest section describes the current release. Older version sections retain
 their original compatibility and acceptance boundaries; a pending item in a
 historical section describes that point in time.
 
+## 0.19.2 — 2026-12-26
+
+Python 3.10 or later is still required. From 0.19.1, use the [upgrade guide](UPGRADE_0_19_2.md) for one normal exit or a separately verified between-turns switch. A switch with Desktop open requires a retained old artifact, strict file parity and a pause between turns. Normal Hook review may still be required.
+
 ## 0.19.1 — 2026-12-25
 
 Version 0.19.1 keeps Python 3.10 or newer, the existing task state format and

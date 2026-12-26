@@ -4,6 +4,22 @@
 
 版本从新到旧排列。正式发布的版本见 [GitHub Releases](https://github.com/GreenLv/codex-context-guard/releases)，测试结果和平台范围见[本地验收记录](docs/LOCAL_ACCEPTANCE.md)。[原始详细更新日志](https://github.com/GreenLv/codex-context-guard/blob/1d5a0a0e5ddbefad5ee7fca778793d56b83d4081/CHANGELOG.zh-CN.md)保留了此前逐项记录的实现和验证过程。
 
+## 0.19.2 — 2026-12-26
+
+### 主要改进
+
+- **macOS 升级时可以沿用终端的语言设置。** 升级工具直接向系统查询进程启动时间，程序路径中有中文也能识别。
+- **Windows 能区分同一程序的多个启动入口。** 升级工具在提示退出前核对当前运行的入口。若无法安全确认，可以使用 `--no-reopen`，升级后手动重开 Desktop。
+
+### 变更
+
+- [升级指南](docs/UPGRADE_0_19_2.zh-CN.md)说明如何从 0.19.1 切换。升级工具随对应版本的源码提供。会话无需迁移，Hook 行为保持不变。
+- README 用一项尚未运行的测试说明压缩对话后如何接续任务。仓库可以自动补跑未分配到执行机的 macOS 作业，也能在识别到已知的 HOL 扫描器故障后查找新补丁。两种情况都要通过原有检查。
+
+### 验证
+
+[验收报告](https://github.com/GreenLv/codex-context-guard/releases/download/v0.19.2/context-guard-0.19.2-acceptance.json)记录了 macOS 和 Windows 测试的同一份 ZIP。隔离安装和历史回归结果不能证明日用 Desktop 已加载新版。
+
 ## 0.19.1 — 2026-12-25
 
 ### 主要改进

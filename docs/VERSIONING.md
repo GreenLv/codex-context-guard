@@ -4,6 +4,10 @@ The release entries begin with the newest version. Historical candidate
 sections preserve the status of their specific source revision at the time of
 review; a later release of the same version does not change that evidence.
 
+## 0.19.2 — 2026-12-26
+
+The only Python runtime edits from 0.19.1 update version literals. The task schema stays at 13, Stop at 5.0.0 and proof at 1.0.0. Both launcher forms and all nine Hook events are unchanged. The updated package has its own manifest and cache slot.
+
 ## 0.19.1 — 2026-12-25
 
 This patch changes Chinese reply interpretation when checking whether Codex

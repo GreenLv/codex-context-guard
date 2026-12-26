@@ -5,6 +5,10 @@ boundary of that candidate. Later releases may include the same implementation;
 see [versioning](VERSIONING.md) and [compatibility](COMPATIBILITY.md) for the
 released behavior and upgrade boundaries.
 
+## 0.19.2 — 2026-12-26
+
+The upgrade helpers run from the tagged checkout. They inspect the local Desktop process before switching the marketplace entry. The installed nine Hooks and their completion checks keep the behavior of 0.19.1.
+
 ## 0.19.1 — 2026-12-25
 
 When a reply says a check will run after an operation finishes, the Stop

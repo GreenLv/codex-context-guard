@@ -1,6 +1,6 @@
 # CI coverage policy
 
-This snapshot describes 0.19.1. For later changes, see the
+This snapshot describes 0.19.2. For later changes, see the
 [current source policy](https://github.com/GreenLv/codex-context-guard/blob/main/tools/validation/CI_POLICY.md).
 
 A manual full-profile run builds a manifest-exact candidate ZIP only after
@@ -77,6 +77,40 @@ not merely the last commit. If the earlier full run already passed on the exact
 commit, reuse it; tag creation does not require another run. Manual full remains
 available for compatibility campaigns. CI evidence does not establish live
 host behavior, trust or installation.
+
+## Retrying a macOS job that never received a runner
+
+Set the Actions repository variable `CG_MACOS_RETRY` to `enabled` to opt in.
+With the variable unset, Candidate CI still reports failures normally. To
+stop new requests, unset it. To take over an active run, disable **Retry
+unassigned macOS jobs**, cancel its observer and check the current Candidate CI
+attempt before retrying manually. Disabling the observer does not cancel
+already submitted tests. GitHub provides no atomic compare-and-rerun operation.
+
+The observer starts on the first failed completion of a main push or a
+repository-owner dispatch on a live branch in this repository. It uses code
+from the default branch at the event SHA. Only the observer gets Actions write
+access. It never executes code or downloads artifacts from the failed run.
+It handles the ordinary full and daily matrices. Selected tests, full-run
+reuse, daily runs with extra portable validation, daily requests promoted to
+full, and ambiguous branch/tag names require manual inspection.
+
+The required summary still fails on abandoned jobs. Its diagnostic must
+identify exactly the missing required macOS lanes. Each must also have no
+runner or steps and both GitHub notices for failed acquisition and macOS
+ARM64 capacity. A test failure, manual cancellation, unrecognized evidence
+or missing job stops automation. The observer checks for a newer run, changed
+branch tip and manual intervention before each request. It asks GitHub to
+rerun the failed jobs and their dependents on the same run and revision.
+An ambiguous response causes a readback and a stop.
+
+One Ubuntu observer follows the attempts at 30-second intervals. It can
+submit up to five additional attempts within two hours of the first
+completion. It checks that the missing jobs were rescheduled and verifies the
+final matrix, required summary and applicable artifact. Only the original
+Candidate CI checks count for acceptance. The observer cannot approve a
+merge or release. A stopped observer leaves all candidate results available
+for inspection.
 
 ## Exact-commit run reuse
 
@@ -180,3 +214,41 @@ secret through GitHub. Use manual dispatch on `main` to check token issuance
 and repository scope without updating refs. Automatic runs compare the previous
 `main` SHA in the ref update and let GitHub reject any non-fast-forward. A
 successful update triggers the usual `main` push workflows.
+
+### When an update is skipped
+
+Open the **Fast-forward scoped Dependabot updates** run summary to see the
+check that is pending, failed or cancelled, or the reason a revision is outside
+scope. A failed check gets a separate notice job without permissions. Only the
+successful completion path can qualify an update. Changes to
+`actions/create-github-app-token` always require manual review. Review this
+token issuer's upstream changes and both PR checks before a manual fast-forward.
+
+### Recovering a HOL scanner compatibility failure
+
+**HOL patch recovery** inspects open HOL Action PRs daily at 03:27 UTC.
+Run it manually on `main` for a read-only preview. If the Cisco scanner cannot
+start its CEL helper and GitHub rejects a missing SARIF location, the workflow
+looks for a newer stable patch in the same major and minor series. A newer
+release is a candidate for testing, not proof of a fix.
+
+Recovery requires one eligible signed Dependabot change on current `main`,
+passing PR validation and the first failed HOL attempt within seven days.
+The failed steps, annotations and the three reports for the current test merge
+must agree. Cancelled checks, a moving base, a low score, a high-severity
+finding, an expired report or a different failure need manual attention.
+The summary explains the decision. If the base moved, refresh the PR and
+wait for both checks on the new revision.
+
+Only the first attempt of the scheduled run can request an update. A separate
+job repeats the checks and uses the single-repository App with Contents write
+permission to [request a Dependabot version check](https://docs.github.com/en/rest/dependabot/updates).
+This checks the entire root `github-actions` entry and may also find updates
+for other Actions. Dependabot chooses which PRs to create or refresh. Follow
+the linked job to see whether it produced a new revision. A request alone
+does not rerun the old revision or approve a change. New revisions trigger
+PR validation and HOL scanning. The same two fast-forward routes above apply.
+
+To stop recovery, disable **HOL patch recovery** and cancel any active run.
+A job already submitted to Dependabot can finish. Weekly Dependabot checks
+and the existing review rules remain in effect.

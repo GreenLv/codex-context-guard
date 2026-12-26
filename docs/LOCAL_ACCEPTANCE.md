@@ -5,6 +5,10 @@ Earlier candidate sections retain their original pending gates and failures;
 later outcomes do not retroactively change those observations. For the public
 release identity, follow the version's GitHub Release separately.
 
+## 0.19.2 — 2026-12-26
+
+The upgrade checks cover locale-independent macOS process identification and Windows launch entries sharing an executable. See the [acceptance report](https://github.com/GreenLv/codex-context-guard/releases/download/v0.19.2/context-guard-0.19.2-acceptance.json) for the exact artifact and per-platform results. A portable installation check does not exercise the daily Desktop switch or establish continuity of an existing task.
+
 ## 0.19.1 — release-source evidence (2026-12-25)
 
 The regression checks a Chinese reply that defers a second test until a
