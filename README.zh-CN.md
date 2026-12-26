@@ -10,7 +10,7 @@
 
 Context Guard 是一个本地 Codex 插件，能在对话压缩或任务恢复后找回未完成的要求。Codex 准备报告整个任务完成时，它会逐项核对证据。
 
-![长对话压缩后，两项要求都保留在清单上。代码改动已核验，测试仍待运行。](https://raw.githubusercontent.com/GreenLv/codex-context-guard/79624cb11dca0d15f0c4866d3668f59b089b20e5/docs/images/task-continuity.svg)
+![长对话压缩后，两项要求都保留在清单上。代码改动已核验，测试仍待运行。](https://raw.githubusercontent.com/GreenLv/codex-context-guard/251b61bb8eb5fe04485cdda7c634ccaf28462011/docs/images/task-continuity.svg)
 
 例如，你让 Codex 修改 `checkout.py`，再运行 `test_checkout.py`。如果刚核对完代码改动就压缩了对话，恢复后**还要运行测试**。文件修改成功，只能证明第一项已经完成。
 

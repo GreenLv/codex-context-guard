@@ -10,7 +10,7 @@
 
 Context Guard is a local Codex plugin that keeps track of unfinished work across `/compact` and session resumes. Before Codex reports the whole task complete, it checks each open requirement against the evidence.
 
-![Two requirements survive compaction. The code change is checked off and the test run is still open.](https://raw.githubusercontent.com/GreenLv/codex-context-guard/79624cb11dca0d15f0c4866d3668f59b089b20e5/docs/images/task-continuity.svg)
+![Two requirements survive compaction. The code change is checked off and the test run is still open.](https://raw.githubusercontent.com/GreenLv/codex-context-guard/251b61bb8eb5fe04485cdda7c634ccaf28462011/docs/images/task-continuity.svg)
 
 Say you ask Codex to fix `checkout.py` and run `test_checkout.py`. If the conversation is compacted just after the edit is verified, **the test run stays on the checklist**. Codex still needs the test result before it can report both tasks complete.
 
