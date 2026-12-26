@@ -1,0 +1,64 @@
+name: HOL patch recovery
+
+on:
+  schedule:
+    - cron: '27 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: hol-recovery-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    if: github.repository == 'GreenLv/codex-context-guard' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      key: ${{ steps.gate.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Check the failure and the latest stable patch
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m tools.validation.hol_recovery
+
+  refresh:
+    needs: inspect
+    if: >-
+      github.event_name == 'schedule' && github.run_attempt == 1 &&
+      needs.inspect.outputs.key != '' && github.ref == 'refs/heads/main' &&
+      github.repository == 'GreenLv/codex-context-guard'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: hol-fast-forward
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Verify the scheduled revision
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Request only the installation permission needed by Dependabot
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.HOL_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HOL_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Recheck the decision and request a native version check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOL_APP_TOKEN: ${{ steps.app.outputs.token }}
+          RECOVERY_KEY: ${{ needs.inspect.outputs.key }}
+        run: python3 -m tools.validation.hol_recovery --request

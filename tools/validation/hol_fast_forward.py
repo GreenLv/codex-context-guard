@@ -7,7 +7,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlencode
@@ -165,7 +164,7 @@ def branch_policy(branch: str) -> tuple[str, str, str]:
     raise Ineligible("completion event is outside the Dependabot Action update scope")
 
 
-def verify_commit(candidate: Candidate, endpoint: str) -> None:
+def verify_commit(candidate: Candidate, endpoint: str) -> str:
     head, base = candidate.head, candidate.base
     prefix, action, path = branch_policy(candidate.branch)
     commit = api(f"{endpoint}/commits/{head}")
@@ -196,28 +195,58 @@ def verify_commit(candidate: Candidate, endpoint: str) -> None:
     require(candidate.branch == prefix + version, "Dependabot ref and target version differ")
     tag = api(f"repos/{action}/commits/v{version}")
     require(tag["sha"] == sha, "Action SHA differs from the upstream release tag")
+    return sha
+
+
+def summary(title: str, detail: str) -> None:
+    """Only pass fixed reasons, validated identifiers and trusted check names."""
+    line = f"**{title}** — {detail}."
+    print(line)
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with Path(path).open("a", encoding="utf-8") as stream:
+            print(line + "\n", file=stream)
+
+
+def latest_run(candidate: Candidate, endpoint: str, repo_id: int, workflow: str) -> dict:
+    label = "HOL scan" if workflow == HOL_WORKFLOW else "PR validation"
+    runs = api(f"{endpoint}/actions/workflows/{workflow}/runs?"
+               f"event=pull_request&head_sha={candidate.head}&per_page=1")["workflow_runs"]
+    require(bool(runs), f"waiting for {label} to start")
+    run = runs[0]
+    require(
+        (run["event"], run["path"], run["head_sha"], run["head_branch"]) == (
+            "pull_request", f".github/workflows/{workflow}", candidate.head, candidate.branch
+        ) and (run.get("head_repository") or {}).get("id") == repo_id,
+        f"{label} does not match this PR head or repository",
+    )
+    require(run["status"] == "completed", f"waiting for {label} to complete")
+    return run
+
+
+def attempt_jobs(endpoint: str, run: dict) -> list:
+    path = f"{endpoint}/actions/runs/{run['id']}/attempts/{run['run_attempt']}"
+    page = api(f"{path}/jobs?per_page=100")
+    jobs = page["jobs"]
+    require(len(jobs) == page.get("total_count", len(jobs)) < 100, "incomplete job list")
+    return jobs
+
+
+def passed_run(candidate: Candidate, endpoint: str, repo_id: int, check: tuple[str, str]) -> dict:
+    workflow, job = check
+    run = latest_run(candidate, endpoint, repo_id, workflow)
+    require(run["conclusion"] == "success",
+            f"{job} did not pass, inspect the latest attempt before merging")
+    jobs = attempt_jobs(endpoint, run)
+    require([item["conclusion"] for item in jobs if item["name"] == job] == ["success"],
+            f"{job} is missing, duplicated or unsuccessful")
+    return run
 
 
 def verify_checks(candidate: Candidate, endpoint: str, repo_id: int) -> None:
-    head = candidate.head
-    for workflow, required_job in CHECKS:
-        runs = api(f"{endpoint}/actions/workflows/{workflow}/runs?"
-                   f"event=pull_request&head_sha={head}&per_page=1")["workflow_runs"]
-        require(bool(runs), "required PR workflow has no current run")
-        run = runs[0]
-        require(
-            (run["event"], run["path"], run["head_sha"], run["head_branch"]) == (
-                "pull_request", f".github/workflows/{workflow}", head, candidate.branch
-            )
-            and (run.get("head_repository") or {}).get("id") == repo_id
-            and (run["status"], run["conclusion"]) == ("completed", "success"),
-            "latest required PR workflow has not passed for this head",
-        )
-        run_endpoint = f"{endpoint}/actions/runs/{run['id']}/attempts/{run['run_attempt']}"
-        jobs = api(f"{run_endpoint}/jobs?per_page=100")["jobs"]
-        require([job["conclusion"] for job in jobs if job["name"] == required_job] == ["success"],
-                "required PR job did not pass")
-        if workflow == HOL_WORKFLOW:
+    for check in CHECKS:
+        run = passed_run(candidate, endpoint, repo_id, check)
+        if check[0] == HOL_WORKFLOW:
             artifacts = api(f"{endpoint}/actions/runs/{run['id']}/artifacts?per_page=100")["artifacts"]
             require(
                 [item["expired"] for item in artifacts
@@ -261,7 +290,6 @@ def fast_forward(repo: dict, endpoint: str, candidate: Candidate) -> None:
     main = api(f"{endpoint}/git/ref/heads/main")["object"]["sha"]
     if main != candidate.head:
         raise OperationFailed("fast-forward response did not match main readback")
-    print(f"Fast-forwarded main to {candidate.head} from PR #{candidate.number}.")
 
 
 def main() -> int:
@@ -290,16 +318,17 @@ def main() -> int:
         candidate = evaluate(repo, endpoint, event["workflow_run"])
         if args.apply:
             fast_forward(repo, endpoint, candidate)
+            summary("Merged", f"Fast-forwarded main to {candidate.head} from PR #{candidate.number}")
         else:
             with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
                 print("eligible=true", file=output)
-            print(f"PR #{candidate.number} passed the fast-forward checks.")
+            summary("Eligible", f"PR #{candidate.number} passed initial checks, rechecking before update")
     except Ineligible as exc:
-        print(f"Fast-forward skipped: {exc}.")
+        summary("Fast-forward skipped", str(exc))
     except (OperationFailed, OSError, KeyError, IndexError, TypeError, ValueError,
             subprocess.TimeoutExpired) as exc:
         detail = str(exc) if isinstance(exc, OperationFailed) else type(exc).__name__
-        print(f"Fast-forward check failed: {detail}.", file=sys.stderr)
+        summary("Fast-forward check failed", detail)
         return 1
     return 0
 

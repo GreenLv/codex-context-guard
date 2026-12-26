@@ -214,3 +214,41 @@ secret through GitHub. Use manual dispatch on `main` to check token issuance
 and repository scope without updating refs. Automatic runs compare the previous
 `main` SHA in the ref update and let GitHub reject any non-fast-forward. A
 successful update triggers the usual `main` push workflows.
+
+### When an update is skipped
+
+Open the **Fast-forward scoped Dependabot updates** run summary to see the
+check that is pending, failed or cancelled, or the reason a revision is outside
+scope. A failed check gets a separate notice job without permissions. Only the
+successful completion path can qualify an update. Changes to
+`actions/create-github-app-token` always require manual review. Review this
+token issuer's upstream changes and both PR checks before a manual fast-forward.
+
+### Recovering a HOL scanner compatibility failure
+
+**HOL patch recovery** inspects open HOL Action PRs daily at 03:27 UTC.
+Run it manually on `main` for a read-only preview. If the Cisco scanner cannot
+start its CEL helper and GitHub rejects a missing SARIF location, the workflow
+looks for a newer stable patch in the same major and minor series. A newer
+release is a candidate for testing, not proof of a fix.
+
+Recovery requires one eligible signed Dependabot change on current `main`,
+passing PR validation and the first failed HOL attempt within seven days.
+The failed steps, annotations and the three reports for the current test merge
+must agree. Cancelled checks, a moving base, a low score, a high-severity
+finding, an expired report or a different failure need manual attention.
+The summary explains the decision. If the base moved, refresh the PR and
+wait for both checks on the new revision.
+
+Only the first attempt of the scheduled run can request an update. A separate
+job repeats the checks and uses the single-repository App with Contents write
+permission to [request a Dependabot version check](https://docs.github.com/en/rest/dependabot/updates).
+This checks the entire root `github-actions` entry and may also find updates
+for other Actions. Dependabot chooses which PRs to create or refresh. Follow
+the linked job to see whether it produced a new revision. A request alone
+does not rerun the old revision or approve a change. New revisions trigger
+PR validation and HOL scanning. The same two fast-forward routes above apply.
+
+To stop recovery, disable **HOL patch recovery** and cancel any active run.
+A job already submitted to Dependabot can finish. Weekly Dependabot checks
+and the existing review rules remain in effect.

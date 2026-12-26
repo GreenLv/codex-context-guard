@@ -135,6 +135,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Explain manual review for token issuer updates
+        if: startsWith(github.head_ref, 'dependabot/github_actions/actions/create-github-app-token-')
+        run: |
+          echo '**Manual review required.** This Action issues the installation token. Review the pinned upstream changes and both checks before a manual fast-forward.' >> "$GITHUB_STEP_SUMMARY"
       - name: Fail closed over required jobs
         env:
           CI_PROFILE: ${{ needs.classify.outputs.profile }}

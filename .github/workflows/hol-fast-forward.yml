@@ -15,10 +15,29 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: hol-fast-forward
+  group: hol-fast-forward-${{ github.event.workflow_run.conclusion != 'success' && github.event_name == 'workflow_run' && 'notice' || 'gate' }}
   cancel-in-progress: false
 
 jobs:
+  explain-skip:
+    if: >-
+      github.repository == 'GreenLv/codex-context-guard' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'success'
+    permissions: {}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Explain why the update needs attention
+        env:
+          CHECK: ${{ github.event.workflow_run.name }}
+          RESULT: ${{ github.event.workflow_run.conclusion }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          echo "**Fast-forward skipped.** [$CHECK](https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN) ended with $RESULT. Both checks must pass on the current revision." >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$CHECK" == 'HOL Plugin Scanner' && "$RESULT" == 'failure' ]]; then
+            echo 'Inspect the scan and SARIF upload. For a Cisco helper failure on a HOL patch, check the HOL patch recovery summary.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   fast-forward:
     if: >-
       github.repository == 'GreenLv/codex-context-guard' && github.ref == 'refs/heads/main' &&
